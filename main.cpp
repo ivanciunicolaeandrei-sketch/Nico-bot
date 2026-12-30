@@ -24,13 +24,10 @@ static bool assisted() {
 
 class $modify(GJBaseGameLayer) {
     void handleButton(bool down, int button, bool p1) {
-        bool playing = static_cast<GJBaseGameLayer*>(PlayLayer::get()) == static_cast<GJBaseGameLayer*>(this);
+        bool playing = PlayLayer::get();
         if (playing && mode == Mode::Replay && !injecting) return;
         GJBaseGameLayer::handleButton(down, button, p1);
-        if (playing && mode == Mode::Record && !injecting) {
-            current = m_gameState.m_currentProgress;
-            inputs.push_back({current, button, p1, down});
-        }
+        if (playing && mode == Mode::Record) inputs.push_back({current, button, p1, down});
     }
 
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
@@ -149,14 +146,23 @@ static void save(std::string const& name) {
     std::string data;
     for (auto const& i : run)
         data += fmt::format("{} {} {} {}\n", i.frame, i.button, int(i.p1), int(i.down));
-    auto result = utils::file::writeString(macroPath(name), data);
+    std::string base = name, target = name;
+    auto dash = base.find_last_of('-');
+    if (dash != std::string::npos && dash + 1 < base.size() && base.find_first_not_of("0123456789", dash + 1) == std::string::npos)
+        base.resize(dash);
+    for (int n = 2; n < 1000; ++n) {
+        auto old = utils::file::readString(macroPath(target));
+        if (old.isErr() || old.unwrap() == data) break;
+        target = fmt::format("{}-{}", base, n);
+    }
+    auto result = utils::file::writeString(macroPath(target), data);
     if (result.isErr()) {
         log::error("Save failed: {}", result.unwrapErr());
         return toast("Save failed");
     }
-    remember(name);
-    selected = name;
-    toast(fmt::format("Saved {} ({} inputs)", name, run.size()));
+    remember(target);
+    selected = target;
+    toast(fmt::format("Saved {} ({} inputs)", target, run.size()));
 }
 
 static void load(std::string const& name) {
@@ -164,14 +170,15 @@ static void load(std::string const& name) {
     if (text.isErr()) return toast("No macro with that name");
     std::vector<Input> read;
     std::istringstream in(text.unwrap());
-    Input i{};
-    while (in >> std::ws && in.peek() != EOF) {
-        if (!(in >> i.frame >> i.button >> i.p1 >> i.down) || i.frame < 0 || i.button < 1 || i.button > 3 || (!read.empty() && i.frame < read.back().frame)) return toast("Macro file is damaged");
+    Input i;
+    bool bad = false;
+    while (in >> i.frame >> i.button >> i.p1 >> i.down) {
+        bad = bad || i.frame < 0 || i.button < 1 || i.button > 3;
         read.push_back(i);
     }
+    if (bad || !in.eof()) return toast("Macro file is damaged");
     if (read.empty()) return toast("That macro is empty. Record it again");
-    mode = Mode::Off;
-    inputs = std::move(read);
+    inputs = read;
     lastRun.clear();
     nextInput = 0;
     selected = name;
@@ -238,11 +245,15 @@ class NicoPopup : public Popup {
     Btn button(char const* text, float x, float y, float w, F action) {
         auto node = CCNode::create();
         node->setContentSize({w, 25.f});
-        auto bg = box(w, 25.f, {20, 44, 84});
+        auto edge = box(w + 2.f, 27.f, accent());
+        edge->setPosition({w / 2, 12.5f});
+        edge->setOpacity(110);
+        node->addChild(edge);
+        auto bg = box(w, 25.f, {18, 36, 68});
         node->addChild(bg);
-        auto label = CCLabelBMFont::create(text, "bigFont.fnt");
+        auto label = CCLabelBMFont::create(text, "chatFont.fnt");
         label->setPosition({w / 2, 13.f});
-        label->limitLabelWidth(w - 10.f, .42f, .1f);
+        label->limitLabelWidth(w - 10.f, .7f, .1f);
         node->addChild(label);
         auto item = CCMenuItemExt::createSpriteExtra(node, [this, action](auto) {
             action();
@@ -269,17 +280,23 @@ class NicoPopup : public Popup {
 
     void set(Btn const& b, std::string const& text, bool on) {
         b.label->setString(text.c_str());
-        b.label->limitLabelWidth(b.item->getContentSize().width - 10.f, .42f, .1f);
-        b.bg->setColor(on ? accent() : ccColor3B{20, 44, 84});
+        b.label->limitLabelWidth(b.item->getContentSize().width - 10.f, .7f, .1f);
+        b.bg->setColor(on ? accent() : ccColor3B{18, 36, 68});
     }
 
     CCLabelBMFont* text(char const* value, float x, float y) {
-        auto label = CCLabelBMFont::create(value, "bigFont.fnt");
-        label->setScale(.38f);
+        auto label = CCLabelBMFont::create(value, "chatFont.fnt");
+        label->setScale(.65f);
         label->setColor(accent());
         m_mainLayer->addChildAtPosition(label, Anchor::Center, {x, y});
         if (m_building >= 0) m_paged.push_back({label, m_building});
         return label;
+    }
+
+    void card(float x, float y, float w, float h, int page) {
+        auto node = box(w, h, {13, 25, 50});
+        m_mainLayer->addChildAtPosition(node, Anchor::Center, {x, y});
+        m_paged.push_back({node, page});
     }
 
     void refresh() {
@@ -312,8 +329,16 @@ class NicoPopup : public Popup {
     bool init() {
         if (!Popup::init(430.f, 270.f, "square02b_001.png", {0, 0, 80, 80})) return false;
         menuOpen = true;
-        m_bgSprite->setColor({7, 15, 36});
-        text("NICO BOT", 0.f, 117.f)->setScale(.6f);
+        m_bgSprite->setColor({6, 12, 28});
+        auto glow = box(435.f, 275.f, accent());
+        glow->setPosition(m_bgSprite->getPosition());
+        glow->setOpacity(150);
+        m_mainLayer->addChild(glow, -2);
+        card(-140.f, -20.f, 138.f, 194.f, 0);
+        card(68.f, -20.f, 264.f, 194.f, 0);
+        card(0.f, -25.f, 334.f, 192.f, 1);
+        card(0.f, -25.f, 334.f, 192.f, 2);
+        text("NICO BOT", 0.f, 118.f)->setScale(1.f);
         for (int i = 0; i < 3; ++i)
             m_tabs[i] = button("", -105.f + 105.f * i, 90.f, 100.f, [i] { tab = i; });
 
@@ -328,18 +353,21 @@ class NicoPopup : public Popup {
             });
         }
         button("More", -140.f, -100.f, 70.f, [this] { ++m_page; });
-        m_name = TextInput::create(185.f, "Macro name");
+        m_name = TextInput::create(185.f, "Macro name", "chatFont.fnt");
         if (!selected.empty()) m_name->setString(selected);
         m_mainLayer->addChildAtPosition(m_name, Anchor::Center, {40.f, 55.f});
         m_paged.push_back({m_name, 0});
         button("Type", 170.f, 55.f, 52.f, [this] { m_name->focus(); });
-        m_record = button("Record", -15.f, 20.f, 78.f, [] { if (mode == Mode::Record) { mode = Mode::Off; } else { inputs.clear(); lastRun.clear(); nextInput = 0; mode = Mode::Record; } });
-        m_replay = button("Replay", 68.f, 20.f, 78.f, [] { if (mode == Mode::Replay) { mode = Mode::Off; } else if (inputs.empty()) { toast("Load or record a macro first"); } else { nextInput = 0; mode = Mode::Replay; } });
+        m_record = button("Record", -15.f, 20.f, 78.f, [] { mode = mode == Mode::Record ? Mode::Off : Mode::Record; });
+        m_replay = button("Replay", 68.f, 20.f, 78.f, [] { mode = mode == Mode::Replay ? Mode::Off : Mode::Replay; });
         button("Continue", 151.f, 20.f, 78.f, [] {
             std::erase_if(inputs, [](Input const& i) { return i.frame >= current; });
             mode = Mode::Record;
         });
-        button("Save", -15.f, -10.f, 78.f, [this] { save(clean(m_name->getString())); });
+        button("Save", -15.f, -10.f, 78.f, [this] {
+            save(clean(m_name->getString()));
+            if (!selected.empty()) m_name->setString(selected);
+        });
         button("Load", 68.f, -10.f, 78.f, [this] { load(clean(m_name->getString())); });
         button("Clear", 151.f, -10.f, 78.f, [] {
             inputs.clear();
