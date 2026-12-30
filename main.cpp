@@ -291,6 +291,11 @@ public:
         ccColor4F ink{c.r/255.f,c.g/255.f,c.b/255.f,.32f};
         CCPoint panel[] = {{-215,-135},{215,-135},{215,135},{-215,135}};
         art->drawPolygon(panel,4,{b.r/255.f,b.g/255.f,b.b/255.f,.97f},0,{0,0,0,0});
+        // Dashboard header and navigation separator, layered over the theme base.
+        CCPoint header[] = {{-215,101},{215,101},{215,135},{-215,135}};
+        art->drawPolygon(header,4,{.035f,.045f,.075f,.85f},0,{0,0,0,0});
+        art->drawSegment({-205,70},{205,70},.45f,ink);
+        art->drawSegment({-205,-115},{205,-115},.45f,ink);
         int theme = themeIndex();
         if (theme == 4) {
             for(int i=0;i<90;++i) {
@@ -391,17 +396,17 @@ class NicoPopup : public Popup {
     Btn button(char const* text, float x, float y, float w, F action) {
         auto node = CCNode::create();
         node->setContentSize({w, 25.f});
-        auto edge = box(w + 2.f, 27.f, accent());
+        auto edge = box(w + 1.f, 26.f, accent());
         edge->setPosition({w / 2, 12.5f});
-        edge->setOpacity(190);
+        edge->setOpacity(105);
         node->addChild(edge);
         // Visible individual control outline.
-        auto bg = box(w, 25.f, {24, 27, 36});
+        auto bg = box(w, 25.f, {27, 30, 43});
         bg->setOpacity(255);
         node->addChild(bg);
         auto label = CCLabelBMFont::create(text, "chatFont.fnt");
         label->setPosition({w / 2, 13.f});
-        label->limitLabelWidth(w - 10.f, .7f, .1f);
+        label->limitLabelWidth(w - 12.f, .76f, .1f);
         node->addChild(label);
         auto item = CCMenuItemExt::createSpriteExtra(node, [this, action](auto) {
             action();
@@ -429,7 +434,8 @@ class NicoPopup : public Popup {
     void set(Btn const& b, std::string const& text, bool on) {
         b.label->setString(text.c_str());
         b.label->limitLabelWidth(b.item->getContentSize().width - 10.f, .7f, .1f);
-        b.bg->setColor(on ? accent() : panelColor());
+        b.bg->setColor(on ? accent() : ccColor3B{27, 30, 43});
+        b.label->setColor(on ? ccColor3B{12, 15, 24} : ccColor3B{235, 239, 250});
         b.bg->setOpacity(255);
     }
 
@@ -455,8 +461,8 @@ class NicoPopup : public Popup {
         for (int i = 0; i < 5; ++i) {
             set(m_tabs[i], titles[i], tab == i);
             auto item = m_tabs[i].item;
-            item->setVisible(m_selecting);
-            if (specialSidebar && m_selecting && !m_wasSelecting) {
+            item->setVisible(true);
+            if (specialSidebar && m_previousTab != tab) {
                 item->stopAllActions(); item->setScale(.65f);
                 item->runAction(CCEaseBackOut::create(CCScaleTo::create(.24f + i * .04f, 1.f)));
             }
@@ -465,7 +471,7 @@ class NicoPopup : public Popup {
             for (auto const& [node, page] : m_paged) if (page == tab) {
                 if (auto item = typeinfo_cast<CCMenuItemSpriteExtra*>(node)) {
                     item->stopAllActions(); item->setScale(.88f);
-                    item->runAction(CCEaseBackOut::create(CCScaleTo::create(.22f, 1.f)));
+                    item->runAction(CCEaseSineOut::create(CCScaleTo::create(.20f, 1.f)));
                 }
             }
         }
@@ -473,7 +479,7 @@ class NicoPopup : public Popup {
         m_bgSprite->setVisible(false);
         set(m_clickRate, fmt::format("Auto click interval: {} ticks", clickPeriod), false);
         if (m_selecting) for (auto const& [node, page] : m_paged) node->setVisible(false);
-        set(m_record, "Record", mode == Mode::Record);
+        set(m_record, mode == Mode::Record ? "[X] Record" : "[ ] Record", mode == Mode::Record);
         set(m_replay, mode == Mode::Replay ? "[X] Replay" : "[ ] Replay", mode == Mode::Replay);
         set(m_speed, fmt::format("Speed: {}x", speed), speed != 1.f);
         char const* themes[] = {"Cyan", "Blue", "Purple", "Green", "Galaxy", "Golden", "Bloodbath", "Amethyst", "Frutiger Aero", "Cyberpunk", "Matrix", "Frost", "Inferno", "Sakura", "Ocean", "PS3", "Emerald Forest", "Vaporwave", "Sapphire", "Solar", "Aurora", "Obsidian", "Holographic", "Retro Arcade", "Deep Space", "Cherry Blossom"};
@@ -504,14 +510,14 @@ class NicoPopup : public Popup {
         auto art = ThemeArt::create();
         m_mainLayer->addChildAtPosition(art, Anchor::Center, {0.f, 0.f});
         art->setZOrder(-1);
-        text("NICO BOT", -110.f, 118.f)->setScale(1.f);
+        text("NICO / STUDIO", -120.f, 116.f)->setScale(1.f);
         text("Created by: nicolaegg/orbitplayer", 0.f, -122.f)->setScale(.45f);
-        m_selector = button("Replay", 150.f, 115.f, 100.f, [this] { m_selecting = !m_selecting; });
+        m_selector = button("Replay", 150.f, 115.f, 100.f, [this] { tab = (tab + 1) % 5; });
         for (int i = 0; i < 5; ++i)
-            m_tabs[i] = button("", 110.f, 70.f - 36.f * i, 180.f, [this, i] { tab = i; m_selecting = false; });
+            m_tabs[i] = button("", -164.f + 82.f * i, 87.f, 78.f, [this, i] { tab = i; m_selecting = false; });
 
         m_building = 0;
-        text("My macros", -140.f, 62.f);
+        text("MACRO LIBRARY", -140.f, 62.f);
         for (size_t i = 0; i < 5; ++i) {
             m_rows[i] = button("-", -140.f, 39.f - 27.f * i, 120.f, [this, i] {
                 size_t n = m_page * 5 + i;
@@ -555,7 +561,7 @@ class NicoPopup : public Popup {
         });
 
         m_building = -1;
-        auto tools = button("Replay tools", -30.f, 88.f, 110.f, [this]{ m_replayTools = !m_replayTools; });
+        auto tools = button("Replay tools", 135.f, -104.f, 110.f, [this]{ m_replayTools = !m_replayTools; });
         m_paged.push_back({tools.item, 6});
         m_building = 5;
         m_editInfo = text("Input editor", 0.f, 48.f);
@@ -602,10 +608,10 @@ class NicoPopup : public Popup {
         toggle("Frame counter", -87.f, &showFrame);
         m_building = 4;
         m_search = TextInput::create(280.f, "Search special features", "chatFont.fnt");
-        m_mainLayer->addChildAtPosition(m_search, Anchor::Center, {0.f, 79.f});
+        m_mainLayer->addChildAtPosition(m_search, Anchor::Center, {0.f, 60.f});
         m_paged.push_back({m_search, 4});
         m_color = TextInput::create(135.f, "RGB hex (e.g. 9576CB)", "chatFont.fnt");
-        m_mainLayer->addChildAtPosition(m_color, Anchor::Center, {-80.f, 48.f});
+        m_mainLayer->addChildAtPosition(m_color, Anchor::Center, {-80.f, 34.f});
         m_paged.push_back({m_color, 4});
         auto feature = [this](char const* name, float x, float y, auto action) {
             auto b = button(name, x, y, 140.f, action); m_features.push_back({b.item, name});
@@ -637,8 +643,8 @@ class NicoPopup : public Popup {
             auto ghost=text("BOO!",0.f,0.f); ghost->setScale(.1f); ghost->setZOrder(100);
             ghost->runAction(CCSequence::create(CCScaleTo::create(.25f,2.f),CCDelayTime::create(.6f),CCFadeOut::create(.4f),nullptr));
         }
-        m_mainLayer->setScale(.85f);
-        m_mainLayer->runAction(CCEaseBackOut::create(CCScaleTo::create(.22f, 1.f)));
+        m_mainLayer->setScale(.94f);
+        m_mainLayer->runAction(CCEaseSineOut::create(CCScaleTo::create(.20f, 1.f)));
         return true;
     }
 
@@ -659,7 +665,7 @@ public:
             size_t index=found?match++:0;
             bool visible=found && index/6==m_specialPage;
             node->setVisible(tab==4 && !m_selecting && visible);
-            if(visible) { auto center=m_buttonMenu->getContentSize(); node->setPosition({center.width/2+(index%2?80.f:-80.f),center.height/2+17.f-31.f*((index%6)/2)}); }
+            if(visible) { auto center=m_buttonMenu->getContentSize(); node->setPosition({center.width/2+(index%2?80.f:-80.f),center.height/2+5.f-29.f*((index%6)/2)}); }
 
         }
         if(m_specialPage && m_specialPage*6>=match) m_specialPage=0;
