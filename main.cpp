@@ -81,103 +81,170 @@ class $modify(CCScheduler) {
     }
 };
 
-static CCNode* pill(std::string const& text, CCLabelBMFont** out = nullptr) {
-    auto node = CCNode::create();
-    node->setContentSize({130.f, 30.f});
-    auto bg = CCScale9Sprite::create("square02b_001.png", {0, 0, 80, 80});
-    bg->setContentSize({520.f, 120.f});
-    bg->setScale(.25f);
-    bg->setColor({30, 120, 255});
-    bg->setPosition({65.f, 15.f});
-    node->addChild(bg);
-    auto label = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
-    label->limitLabelWidth(115.f, .55f, .1f);
-    label->setPosition({65.f, 15.f});
-    node->addChild(label);
-    if (out) *out = label;
-    return node;
+static std::string clean(std::string name) {
+    std::erase_if(name, [](unsigned char c) { return !std::isalnum(c) && c != '_' && c != '-'; });
+    return name.empty() ? "macro" : name;
 }
 
-static auto macroPath(std::string name) {
-    std::erase_if(name, [](unsigned char c) { return !std::isalnum(c) && c != '_' && c != '-'; });
-    if (name.empty()) name = "macro";
+static auto macroPath(std::string const& name) {
     auto dir = Mod::get()->getSaveDir() / "macros";
     (void) utils::file::createDirectoryAll(dir);
     return dir / (name + ".nico");
+}
+
+static std::vector<std::string> readNames() {
+    std::vector<std::string> names;
+    auto text = utils::file::readString(Mod::get()->getSaveDir() / "index.txt");
+    if (text.isOk()) {
+        std::istringstream in(text.unwrap());
+        std::string n;
+        while (in >> n) names.push_back(n);
+    }
+    return names;
+}
+
+static void remember(std::string const& name) {
+    auto names = readNames();
+    if (std::find(names.begin(), names.end(), name) != names.end()) return;
+    std::string data;
+    for (auto const& n : names) data += n + "\n";
+    data += name + "\n";
+    (void) utils::file::writeString(Mod::get()->getSaveDir() / "index.txt", data);
 }
 
 static void toast(std::string const& text) {
     Notification::create(text, NotificationIcon::Info)->show();
 }
 
+static void save(std::string const& name) {
+    std::string data;
+    for (auto const& i : inputs)
+        data += fmt::format("{} {} {} {}\n", i.frame, i.button, int(i.p1), int(i.down));
+    if (utils::file::writeString(macroPath(name), data).isOk()) {
+        remember(name);
+        toast("Saved " + name);
+    } else toast("Save failed");
+}
+
+static void load(std::string const& name) {
+    auto text = utils::file::readString(macroPath(name));
+    if (text.isErr()) return toast("No macro with that name");
+    inputs.clear();
+    nextInput = 0;
+    std::istringstream in(text.unwrap());
+    Input i;
+    while (in >> i.frame >> i.button >> i.p1 >> i.down) inputs.push_back(i);
+    remember(name);
+    toast(fmt::format("Loaded {} inputs", inputs.size()));
+}
+
 class NicoPopup : public Popup {
+    struct Btn { CCScale9Sprite* bg; CCLabelBMFont* label; CCMenuItemSpriteExtra* item; };
     TextInput* m_name = nullptr;
+    CCLabelBMFont* m_stats = nullptr;
+    Btn m_record{}, m_replay{}, m_noclip{}, m_click{}, m_speed{};
+    std::array<Btn, 5> m_rows{};
+    std::vector<std::string> m_names;
+    size_t m_page = 0;
 
     template <class F>
-    void button(std::string const& text, float x, float y, F action) {
-        CCLabelBMFont* label = nullptr;
-        auto node = pill(text, &label);
-        auto item = CCMenuItemExt::createSpriteExtra(node, [label, action](auto) {
-            std::string result = action();
-            label->setString(result.c_str());
-            label->limitLabelWidth(115.f, .55f, .1f);
+    Btn button(char const* text, float x, float y, float w, F action) {
+        auto node = CCNode::create();
+        node->setContentSize({w, 26.f});
+        auto bg = CCScale9Sprite::create("square02b_001.png", {0, 0, 80, 80});
+        bg->setContentSize({w * 4.f, 104.f});
+        bg->setScale(.25f);
+        bg->setColor({24, 52, 100});
+        bg->setPosition({w / 2, 13.f});
+        node->addChild(bg);
+        auto label = CCLabelBMFont::create(text, "bigFont.fnt");
+        label->setPosition({w / 2, 13.f});
+        label->limitLabelWidth(w - 10.f, .45f, .1f);
+        node->addChild(label);
+        auto item = CCMenuItemExt::createSpriteExtra(node, [this, action](auto) {
+            action();
+            this->refresh();
         });
         m_buttonMenu->addChildAtPosition(item, Anchor::Center, {x, y});
+        return {bg, label, item};
     }
 
-    static std::string modeText() {
-        if (mode == Mode::Record) return "Mode: Record";
-        if (mode == Mode::Replay) return "Mode: Replay";
-        return "Mode: Off";
+    void set(Btn const& b, std::string const& text, bool on) {
+        b.label->setString(text.c_str());
+        b.label->limitLabelWidth(b.item->getContentSize().width - 10.f, .45f, .1f);
+        b.bg->setColor(on ? ccColor3B{30, 120, 255} : ccColor3B{24, 52, 100});
+    }
+
+    void refresh() {
+        set(m_record, "Record", mode == Mode::Record);
+        set(m_replay, "Replay", mode == Mode::Replay);
+        set(m_noclip, noclip ? "Noclip: ON" : "Noclip: OFF", noclip);
+        set(m_click, autoclick ? "Clicker: ON" : "Clicker: OFF", autoclick);
+        set(m_speed, fmt::format("Speed: {}x", speed), speed != 1.f);
+        m_names = readNames();
+        if (m_page * 5 >= m_names.size()) m_page = 0;
+        std::string picked = clean(m_name->getString());
+        for (size_t i = 0; i < 5; ++i) {
+            size_t n = m_page * 5 + i;
+            bool has = n < m_names.size();
+            m_rows[i].item->setVisible(has);
+            if (has) set(m_rows[i], m_names[n], m_names[n] == picked);
+        }
+        m_stats->setString(fmt::format("Inputs: {}   Frame: {}", inputs.size(), current).c_str());
+    }
+
+    void addText(CCLabelBMFont* label, float x, float y, float scale) {
+        label->setScale(scale);
+        label->setColor({130, 200, 255});
+        m_mainLayer->addChildAtPosition(label, Anchor::Center, {x, y});
     }
 
     bool init() {
-        if (!Popup::init(310.f, 220.f, "square02b_001.png", {0, 0, 80, 80})) return false;
-        m_bgSprite->setColor({10, 30, 75});
+        if (!Popup::init(430.f, 270.f, "square02b_001.png", {0, 0, 80, 80})) return false;
+        m_bgSprite->setColor({8, 18, 42});
         this->setTitle("Nico Bot");
 
-        button(modeText(), -72.f, 55.f, [] {
-            mode = static_cast<Mode>((static_cast<int>(mode) + 1) % 3);
-            return modeText();
-        });
-        button(noclip ? "Noclip: ON" : "Noclip: OFF", 72.f, 55.f, [] {
-            noclip = !noclip;
-            return std::string(noclip ? "Noclip: ON" : "Noclip: OFF");
-        });
-        button(autoclick ? "Clicker: ON" : "Clicker: OFF", -72.f, 18.f, [] {
-            autoclick = !autoclick;
-            return std::string(autoclick ? "Clicker: ON" : "Clicker: OFF");
-        });
-        button(fmt::format("Speed: {}x", speed), 72.f, 18.f, [] {
-            speed = speed == 1.f ? .75f : speed == .75f ? .5f : speed == .5f ? .25f : speed == .25f ? 2.f : 1.f;
-            return fmt::format("Speed: {}x", speed);
-        });
+        addText(CCLabelBMFont::create("My macros", "bigFont.fnt"), -140.f, 82.f, .4f);
+        for (size_t i = 0; i < 5; ++i) {
+            m_rows[i] = button("-", -140.f, 54.f - 29.f * i, 120.f, [this, i] {
+                size_t n = m_page * 5 + i;
+                if (n >= m_names.size()) return;
+                m_name->setString(m_names[n]);
+                load(m_names[n]);
+            });
+        }
+        button("More", -140.f, -100.f, 70.f, [this] { ++m_page; });
 
-        m_name = TextInput::create(200.f, "Macro name");
-        m_mainLayer->addChildAtPosition(m_name, Anchor::Center, {0.f, -28.f});
+        m_name = TextInput::create(240.f, "Macro name");
+        m_mainLayer->addChildAtPosition(m_name, Anchor::Center, {68.f, 75.f});
 
-        button("Save", -72.f, -72.f, [this] {
-            std::string data;
-            for (auto const& i : inputs)
-                data += fmt::format("{} {} {} {}\n", i.frame, i.button, int(i.p1), int(i.down));
-            auto saved = utils::file::writeString(macroPath(m_name->getString()), data);
-            toast(saved.isOk() ? "Saved" : "Save failed");
-            return std::string("Save");
+        m_record = button("Record", -15.f, 38.f, 78.f, [] {
+            mode = mode == Mode::Record ? Mode::Off : Mode::Record;
         });
-        button("Load", 72.f, -72.f, [this] {
-            auto text = utils::file::readString(macroPath(m_name->getString()));
-            if (text.isErr()) {
-                toast("No macro with that name");
-                return std::string("Load");
-            }
+        m_replay = button("Replay", 68.f, 38.f, 78.f, [] {
+            mode = mode == Mode::Replay ? Mode::Off : Mode::Replay;
+        });
+        button("Continue", 151.f, 38.f, 78.f, [] {
+            std::erase_if(inputs, [](Input const& i) { return i.frame >= current; });
+            mode = Mode::Record;
+        });
+        button("Save", -15.f, 7.f, 78.f, [this] { save(clean(m_name->getString())); });
+        button("Load", 68.f, 7.f, 78.f, [this] { load(clean(m_name->getString())); });
+        button("Clear", 151.f, 7.f, 78.f, [] {
             inputs.clear();
             nextInput = 0;
-            std::istringstream file(text.unwrap());
-            Input i;
-            while (file >> i.frame >> i.button >> i.p1 >> i.down) inputs.push_back(i);
-            toast(fmt::format("Loaded {} inputs", inputs.size()));
-            return std::string("Load");
         });
+
+        m_stats = CCLabelBMFont::create("", "bigFont.fnt");
+        addText(m_stats, 68.f, -26.f, .4f);
+
+        m_noclip = button("Noclip", -15.f, -60.f, 78.f, [] { noclip = !noclip; });
+        m_click = button("Clicker", 68.f, -60.f, 78.f, [] { autoclick = !autoclick; });
+        m_speed = button("Speed", 151.f, -60.f, 78.f, [] {
+            speed = speed == 1.f ? .75f : speed == .75f ? .5f : speed == .5f ? .25f : speed == .25f ? 2.f : 1.f;
+        });
+
+        this->refresh();
         return true;
     }
 
@@ -196,12 +263,23 @@ public:
 class $modify(PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
-        auto menu = CCMenu::create();
-        auto item = CCMenuItemExt::createSpriteExtra(pill("Nico Bot"), [](auto) {
+        auto node = CCNode::create();
+        node->setContentSize({44.f, 44.f});
+        auto circle = CCDrawNode::create();
+        circle->drawDot({22.f, 22.f}, 22.f, {1.f, 1.f, 1.f, 1.f});
+        circle->drawDot({22.f, 22.f}, 20.f, {.05f, .25f, .65f, 1.f});
+        node->addChild(circle);
+        auto letter = CCLabelBMFont::create("N", "bigFont.fnt");
+        letter->setPosition({22.f, 23.f});
+        letter->setScale(.9f);
+        node->addChild(letter);
+        auto item = CCMenuItemExt::createSpriteExtra(node, [](auto) {
             NicoPopup::create()->show();
         });
+        auto menu = CCMenu::create();
         menu->addChild(item);
-        menu->setPosition({75.f, CCDirector::get()->getWinSize().height - 25.f});
+        auto win = CCDirector::get()->getWinSize();
+        menu->setPosition({win.width / 2 - 145.f, win.height / 2 + 32.f});
         this->addChild(menu, 20);
     }
 };
