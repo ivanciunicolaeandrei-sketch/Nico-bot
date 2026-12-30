@@ -1015,8 +1015,9 @@ class NicoPopup : public Popup {
         for (size_t i = 0; i < 4; ++i) m_onlineRows[i] = button("", 0.f, 8.f - 27.f*i, 340.f, [this,i] {
             downloadOnline(i);
         });
-        button("Previous", -90.f, -105.f, 120.f, [this] { if (m_onlinePage > 1) searchOnline(m_onlinePage-1); });
-        button("Next", 90.f, -105.f, 120.f, [this] { if (m_onlinePage < m_onlinePages) searchOnline(m_onlinePage+1); });
+        button("Previous", -145.f, -105.f, 88.f, [this] { if (m_onlinePage > 1) searchOnline(m_onlinePage-1); });
+        button("Original Macro Finder", 0.f, -105.f, 190.f, [] { geode::utils::web::openLinkInBrowser("https://gd.584924.xyz/browse-macros"); });
+        button("Next", 145.f, -105.f, 88.f, [this] { if (m_onlinePage < m_onlinePages) searchOnline(m_onlinePage+1); });
         m_building = 0;
         text("01 / VAULT", -140.f, 62.f);
         for (size_t i = 0; i < 5; ++i) {
