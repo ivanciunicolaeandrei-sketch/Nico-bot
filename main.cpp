@@ -701,6 +701,33 @@ class NicoPopup : public Popup {
     int m_onlinePage = 1, m_onlinePages = 1;
     std::string m_onlineTerm;
     async::TaskHolder<web::WebResponse> m_onlineTask;
+    void downloadOnline(size_t index) {
+        if (index >= m_onlineResults.size()) return;
+        auto item = m_onlineResults[index];
+        auto url = item.url;
+        auto prefix = std::string("https://github.com/GDMacros-com/GDMacros-downloads/blob/");
+        if (url.starts_with(prefix)) url = "https://raw.githubusercontent.com/GDMacros-com/GDMacros-downloads/" + url.substr(prefix.size());
+        m_onlineStatus->setString("Downloading macro...");
+        m_onlineTask.spawn(web::WebRequest().get(url), [this, item](web::WebResponse response) {
+            if (!response.ok()) { m_onlineStatus->setString("Download failed"); return; }
+            auto body = response.string();
+            if (body.isErr()) { m_onlineStatus->setString("Unreadable download"); return; }
+            auto data = body.unwrap();
+            std::vector<Input> run;
+            int rate = 240;
+            if (data.size() > 16000000 || !parse(data, run, rate) || run.empty() || !hasPress(run) || !std::is_sorted(run.begin(), run.end(), [](auto const& a, auto const& b) { return a.frame < b.frame; })) {
+                m_onlineStatus->setString("Unsupported macro format"); return;
+            }
+            auto base = clean(item.title.substr(0, 80));
+            auto name = base;
+            for (int n = 2; std::filesystem::exists(macroPath(name)); ++n) name = base + "-" + std::to_string(n);
+            if (utils::file::writeString(macroPath(name), data).isErr()) { m_onlineStatus->setString("Save failed"); return; }
+            remember(name);
+            if (mode == Mode::Off) load(name);
+            m_onlineStatus->setString("Downloaded to Replay vault");
+            refresh();
+        });
+    }
     void searchOnline(int page) {
         m_onlineResults.clear();
         m_onlineStatus->setString("Searching GDMacros...");
@@ -940,7 +967,7 @@ class NicoPopup : public Popup {
         button("Search", 125.f, 53.f, 90.f, [this] { m_onlineTerm = m_onlineQuery->getString().substr(0,100); searchOnline(1); });
         m_onlineStatus = text("Search or browse GDMacros", 0.f, 31.f);
         for (size_t i = 0; i < 4; ++i) m_onlineRows[i] = button("", 0.f, 8.f - 27.f*i, 340.f, [this,i] {
-            if (i < m_onlineResults.size()) geode::utils::web::openLinkInBrowser(m_onlineResults[i].url);
+            downloadOnline(i);
         });
         button("Previous", -90.f, -105.f, 120.f, [this] { if (m_onlinePage > 1) searchOnline(m_onlinePage-1); });
         button("Next", 90.f, -105.f, 120.f, [this] { if (m_onlinePage < m_onlinePages) searchOnline(m_onlinePage+1); });
