@@ -395,8 +395,11 @@ static std::string clean(std::string name) {
     return name.empty() ? "macro" : name;
 }
 
+static auto customRoot() {
+    return Mod::get()->getConfigDir().parent_path() / "nico-bot";
+}
 static auto macroPath(std::string const& name) {
-    auto dir = Mod::get()->getSaveDir() / "macros";
+    auto dir = customRoot() / "macros";
     (void) utils::file::createDirectoryAll(dir);
     return dir / (name + ".nico");
 }
@@ -409,6 +412,14 @@ static std::vector<std::string> readNames() {
         std::string n;
         while (std::getline(in, n)) if (!n.empty()) names.push_back(n);
     }
+    names.clear();
+    std::error_code ec;
+    auto dir = std::filesystem::path(std::string((customRoot() / "macros").string()));
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->is_regular_file(ec) && it->path().extension() == ".nico")
+            names.push_back(it->path().stem().string());
+    }
+    std::sort(names.begin(), names.end());
     return names;
 }
 
@@ -579,8 +590,43 @@ static void saveSettings() {
     Mod::get()->setSavedValue<int>("click-period", clickPeriod);
 }
 $on_mod(Loaded) {
+    auto root = customRoot();
+    (void) utils::file::createDirectoryAll(root / "macros");
+    (void) utils::file::createDirectoryAll(root / "themes");
+    std::error_code ec;
+    auto oldDir = std::filesystem::path(std::string((Mod::get()->getSaveDir() / "macros").string()));
+    auto newDir = std::filesystem::path(std::string((root / "macros").string()));
+    if (!Mod::get()->getSavedValue<bool>("config-macros-migrated", false)) {
+        bool ok = true;
+        if (std::filesystem::exists(oldDir, ec)) {
+            for (std::filesystem::directory_iterator it(oldDir, ec), end; !ec && it != end; it.increment(ec)) {
+                if (it->is_regular_file(ec) && it->path().extension() == ".nico") {
+                    std::error_code copyError;
+                    auto dest = newDir / it->path().filename();
+                    if (!std::filesystem::exists(dest, copyError))
+                        std::filesystem::copy_file(it->path(), dest, std::filesystem::copy_options::skip_existing, copyError);
+                    if (copyError) ok = false;
+                }
+            }
+        }
+        if (ok && !ec) Mod::get()->setSavedValue<bool>("config-macros-migrated", true);
+    }
     for (auto const& [key, value] : flags) *value = Mod::get()->getSavedValue<bool>(key, *value);
     clickPeriod = std::clamp(Mod::get()->getSavedValue<int>("click-period", 20), 10, 40);
+    auto themeFile = root / "themes" / "active.txt";
+    auto themeText = utils::file::readString(themeFile);
+    if (themeText.isErr()) {
+        (void) utils::file::writeString(themeFile, "off 171320 9576cb\n");
+    } else {
+        std::istringstream in(themeText.unwrap());
+        std::string enabled;
+        unsigned int bg = 0, fg = 0;
+        if ((in >> enabled >> std::hex >> bg >> fg) && enabled == "on" && bg <= 0xffffff && fg <= 0xffffff) {
+            Mod::get()->setSavedValue<int>("custom-bg", static_cast<int>(bg));
+            Mod::get()->setSavedValue<int>("custom-accent", static_cast<int>(fg));
+            customTheme = true;
+        }
+    }
 }
 static int wallIndex() { return std::clamp(Mod::get()->getSavedValue<int>("wallpaper", 1), 0, 3); }
 static float buttonAlpha() { return std::clamp(Mod::get()->getSavedValue<int>("button-alpha", 100), 40, 100) / 100.f; }
