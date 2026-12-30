@@ -747,14 +747,23 @@ class NicoPopup : public Popup {
     int m_onlinePage = 1, m_onlinePages = 1;
     std::string m_onlineTerm;
     async::TaskHolder<web::WebResponse> m_onlineTask;
+    async::TaskHolder<web::WebResponse> m_downloadTask;
     void downloadOnline(size_t index) {
         if (index >= m_onlineResults.size()) return;
         auto item = m_onlineResults[index];
-        auto url = item.url;
-        auto prefix = std::string("https://github.com/GDMacros-com/GDMacros-downloads/blob/");
-        if (url.starts_with(prefix)) url = "https://raw.githubusercontent.com/GDMacros-com/GDMacros-downloads/" + url.substr(prefix.size());
+        m_onlineStatus->setString("Getting download link...");
+        m_onlineTask.spawn(web::WebRequest().get(item.url), [this, item](web::WebResponse response) {
+            if (!response.ok()) { m_onlineStatus->setString("Link request failed"); return; }
+            auto result = response.string();
+            if (result.isErr()) { m_onlineStatus->setString("Invalid link"); return; }
+            auto url = result.unwrap();
+            if (!url.starts_with("https://")) { m_onlineStatus->setString("Invalid download URL"); return; }
+            fetchOnlineFile(item, url);
+        });
+    }
+    void fetchOnlineFile(OnlineMacro item, std::string url) {
         m_onlineStatus->setString("Downloading macro...");
-        m_onlineTask.spawn(web::WebRequest().get(url), [this, item](web::WebResponse response) {
+        m_downloadTask.spawn(web::WebRequest().get(url), [this, item](web::WebResponse response) {
             if (!response.ok()) { m_onlineStatus->setString("Download failed"); return; }
             auto body = response.string();
             if (body.isErr()) { m_onlineStatus->setString("Unreadable download"); return; }
@@ -776,28 +785,36 @@ class NicoPopup : public Popup {
     }
     void searchOnline(int page) {
         m_onlineResults.clear();
-        m_onlineStatus->setString("Searching GDMacros...");
+        m_onlineStatus->setString("Searching original macro finder...");
         refresh();
-        auto req = web::WebRequest();
-        req.param("search", m_onlineTerm).param("page", std::to_string(page)).param("limit", "4");
-        m_onlineTask.spawn(req.get("https://www.gdmacros.com/api/v1/macros"), [this, page](web::WebResponse response) {
+        m_onlineTask.spawn(web::WebRequest().get("https://gd.584924.xyz/api/macros"), [this, page](web::WebResponse response) {
             if (!response.ok()) { m_onlineStatus->setString("Search failed - try again"); return; }
             auto parsed = response.json();
             if (parsed.isErr()) { m_onlineStatus->setString("Invalid catalog response"); return; }
-            auto root = parsed.unwrap();
-            auto rows = root["data"].asArray();
+            auto rows = parsed.unwrap()["macros"].asArray();
             if (rows.isErr()) { m_onlineStatus->setString("Invalid results"); return; }
+            auto normalize = [](std::string value) {
+                value.erase(std::remove_if(value.begin(), value.end(), [](unsigned char c) { return c == '_' || std::isspace(c); }), value.end());
+                for (auto& c : value) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                return value;
+            };
+            auto query = normalize(m_onlineTerm);
+            std::vector<OnlineMacro> matches;
             for (auto const& row : rows.unwrap()) {
-                auto name = row["level"]["name"].asString().unwrapOr("Unknown");
-                auto author = row["author"].asString().unwrapOr("Unknown");
-                auto recorder = row["recorder"].asString().unwrapOr("Unknown");
-                auto url = row["downloadUrl"].asString().unwrapOr("");
-                if (!url.starts_with("https://github.com/GDMacros-com/GDMacros-downloads/")) continue;
-                m_onlineResults.push_back({fmt::format("{} | {} | {}", name, author, recorder), url});
+                auto name = row["name"].asString().unwrapOr("Unknown");
+                auto author = row["author"].asString().unwrapOr("");
+                auto type = row["type"].asString().unwrapOr("");
+                auto level = row["levelId"].asString().unwrapOr("");
+                if (level.empty()) level = std::to_string(row["levelId"].asInt().unwrapOr(0));
+                auto channel = row["channelId"].asString().unwrapOr("");
+                if (channel.empty() || channel.find_first_not_of("0123456789") != std::string::npos) continue;
+                if (normalize(name).find(query) == std::string::npos && normalize(author).find(query) == std::string::npos && level.find(query) == std::string::npos) continue;
+                matches.push_back({fmt::format("{} | {} | {}", name, author, type), "https://gd.584924.xyz/download/" + channel + "/link"});
             }
-            m_onlinePage = page;
-            m_onlinePages = root["pagination"]["totalPages"].asInt().unwrapOr(1);
-            m_onlineStatus->setString(fmt::format("Page {}/{} | Tap result to download", page, std::max(1,m_onlinePages)).c_str());
+            m_onlinePages = std::max(1, static_cast<int>((matches.size()+3)/4));
+            m_onlinePage = std::clamp(page, 1, m_onlinePages);
+            for (size_t i = (m_onlinePage-1)*4; i < matches.size() && m_onlineResults.size() < 4; ++i) m_onlineResults.push_back(matches[i]);
+            m_onlineStatus->setString(fmt::format("{} results | Page {}/{}", matches.size(), m_onlinePage, m_onlinePages).c_str());
             refresh();
         });
     }
@@ -1011,7 +1028,7 @@ class NicoPopup : public Popup {
         m_mainLayer->addChildAtPosition(m_onlineQuery, Anchor::Center, {-45.f, 53.f});
         m_paged.push_back({m_onlineQuery, 6});
         button("Search", 125.f, 53.f, 90.f, [this] { m_onlineTerm = m_onlineQuery->getString().substr(0,100); searchOnline(1); });
-        m_onlineStatus = text("Search or browse GDMacros", 0.f, 31.f);
+        m_onlineStatus = text("Search original macro finder", 0.f, 31.f);
         for (size_t i = 0; i < 4; ++i) m_onlineRows[i] = button("", 0.f, 8.f - 27.f*i, 340.f, [this,i] {
             downloadOnline(i);
         });
