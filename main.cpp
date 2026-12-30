@@ -6,6 +6,7 @@
 #include <sstream>
 #include <cmath>
 #include <cctype>
+#include <random>
 
 using namespace geode::prelude;
 
@@ -249,15 +250,15 @@ static bool performance = true;
 static bool menuOpen = false;
 static int tab = 0;
 
-static int themeIndex() { return std::clamp(Mod::get()->getSavedValue<int>("theme", 0), 0, 19); }
+static int themeIndex() { return std::clamp(Mod::get()->getSavedValue<int>("theme", 0), 0, 25); }
 static ccColor3B panelColor() {
     if (customTheme) { auto v = Mod::get()->getSavedValue<int>("custom-bg", 0x171320); return {static_cast<unsigned char>(v >> 16), static_cast<unsigned char>(v >> 8), static_cast<unsigned char>(v)}; }
-    static ccColor3B const colors[] = {{9,18,29},{10,18,38},{23,13,35},{9,28,23},{18,12,42},{42,30,12},{40,9,15},{31,15,43},{15,65,85},{30,10,45},{3,22,12},{20,45,65},{55,15,5},{55,25,42},{5,35,65},{20,23,35},{12,32,24},{35,15,35},{12,18,38},{35,27,18}};
+    static ccColor3B const colors[] = {{9,18,29},{10,18,38},{23,13,35},{9,28,23},{18,12,42},{42,30,12},{40,9,15},{31,15,43},{15,65,85},{30,10,45},{3,22,12},{20,45,65},{55,15,5},{55,25,42},{5,35,65},{20,23,35},{12,32,24},{35,15,35},{12,18,38},{35,27,18},{8,32,38},{12,12,16},{30,24,45},{15,10,30},{5,8,24},{48,24,38}};
     return colors[themeIndex()];
 }
 static ccColor3B accent() {
     if (customTheme) { auto v = Mod::get()->getSavedValue<int>("custom-accent", 0x9576cb); return {static_cast<unsigned char>(v >> 16), static_cast<unsigned char>(v >> 8), static_cast<unsigned char>(v)}; }
-    static ccColor3B const colors[] = {{0, 175, 230}, {40, 120, 255}, {145, 90, 255}, {30, 180, 125}, {123, 120, 255}, {255, 197, 65}, {240, 48, 65}, {200, 125, 255},{100,220,255},{255,60,200},{40,255,100},{180,230,255},{255,100,30},{255,150,190},{50,190,240},{190,200,255},{90,240,150},{255,110,190},{100,170,255},{255,210,130}};
+    static ccColor3B const colors[] = {{0, 175, 230}, {40, 120, 255}, {145, 90, 255}, {30, 180, 125}, {123, 120, 255}, {255, 197, 65}, {240, 48, 65}, {200, 125, 255},{100,220,255},{255,60,200},{40,255,100},{180,230,255},{255,100,30},{255,150,190},{50,190,240},{190,200,255},{90,240,150},{255,110,190},{100,170,255},{255,210,130},{80,255,200},{180,180,190},{180,220,255},{255,100,220},{100,130,255},{255,170,200}};
     return colors[themeIndex()];
 }
 
@@ -379,6 +380,10 @@ class NicoPopup : public Popup {
     std::vector<std::pair<CCNode*, int>> m_paged;
     std::vector<std::string> m_names;
     size_t m_page = 0;
+    size_t m_specialPage = 0;
+    bool m_replayTools = false;
+    size_t m_editIndex = 0;
+    CCLabelBMFont* m_editInfo = nullptr;
     std::string m_armed;
     int m_building = -1;
 
@@ -444,7 +449,7 @@ class NicoPopup : public Popup {
     }
 
     void refresh() {
-        for (auto const& [node, page] : m_paged) node->setVisible(page == tab);
+        for (auto const& [node, page] : m_paged) node->setVisible(page == tab || (page == 5 && tab == 0 && m_replayTools) || (page == 6 && tab == 0));
         char const* titles[] = {"Replay", "Assist", "Settings", "Visuals", "special:3"};
         set(m_selector, titles[tab], false);
         for (int i = 0; i < 5; ++i) {
@@ -471,7 +476,7 @@ class NicoPopup : public Popup {
         set(m_record, "Record", mode == Mode::Record);
         set(m_replay, mode == Mode::Replay ? "[X] Replay" : "[ ] Replay", mode == Mode::Replay);
         set(m_speed, fmt::format("Speed: {}x", speed), speed != 1.f);
-        char const* themes[] = {"Cyan", "Blue", "Purple", "Green", "Galaxy", "Golden", "Bloodbath", "Amethyst", "Frutiger Aero", "Cyberpunk", "Matrix", "Frost", "Inferno", "Sakura", "Ocean", "PS3", "Emerald Forest", "Vaporwave", "Sapphire", "Solar"};
+        char const* themes[] = {"Cyan", "Blue", "Purple", "Green", "Galaxy", "Golden", "Bloodbath", "Amethyst", "Frutiger Aero", "Cyberpunk", "Matrix", "Frost", "Inferno", "Sakura", "Ocean", "PS3", "Emerald Forest", "Vaporwave", "Sapphire", "Solar", "Aurora", "Obsidian", "Holographic", "Retro Arcade", "Deep Space", "Cherry Blossom"};
         set(m_theme, fmt::format("Theme: {}", themes[themeIndex()]), false);
         char const* sizes[] = {"Small", "Medium", "Large"};
         set(m_size, fmt::format("Button size: {}", sizes[Mod::get()->getSavedValue<int>("button-size", 1) % 3]), false);
@@ -485,9 +490,10 @@ class NicoPopup : public Popup {
         for (size_t i = 0; i < 5; ++i) {
             size_t n = m_page * 5 + i;
             bool has = n < m_names.size();
-            m_rows[i].item->setVisible(has && tab == 0 && !m_selecting);
+            m_rows[i].item->setVisible(has && tab == 0 && !m_selecting && !m_replayTools);
             if (has) set(m_rows[i], m_names[n], m_names[n] == picked);
         }
+        if (tab == 0 && m_replayTools) { for (auto const& [node, page] : m_paged) if (page == 0) node->setVisible(false); }
         m_stats->setString(fmt::format("Inputs: {}   Frame: {}", inputs.size(), current).c_str());
     }
 
@@ -548,6 +554,18 @@ class NicoPopup : public Popup {
             m_armed.clear();
         });
 
+        m_building = -1;
+        auto tools = button("Replay tools", -30.f, 88.f, 110.f, [this]{ m_replayTools = !m_replayTools; });
+        m_paged.push_back({tools.item, 6});
+        m_building = 5;
+        m_editInfo = text("Input editor", 0.f, 48.f);
+        button("Previous input", -80.f, 15.f, 145.f, [this]{ if(m_editIndex) --m_editIndex; });
+        button("Next input", 80.f, 15.f, 145.f, [this]{ if(m_editIndex+1<inputs.size()) ++m_editIndex; });
+        button("Frame -1", -80.f, -16.f, 145.f, [this]{ if(mode==Mode::Off && m_editIndex<inputs.size() && inputs[m_editIndex].frame>0 && (!m_editIndex || inputs[m_editIndex].frame>inputs[m_editIndex-1].frame)) --inputs[m_editIndex].frame; });
+        button("Frame +1", 80.f, -16.f, 145.f, [this]{ if(mode==Mode::Off && m_editIndex<inputs.size() && (m_editIndex+1==inputs.size() || inputs[m_editIndex].frame<inputs[m_editIndex+1].frame)) ++inputs[m_editIndex].frame; });
+        button("Save backup", -80.f, -47.f, 145.f, []{ if(mode==Mode::Off) save(clean(levelName)+"-backup"); });
+        button("Duplicate macro", 80.f, -47.f, 145.f, []{ if(mode==Mode::Off) save(clean(levelName)+"-copy"); });
+        button("Back to replay", 0.f, -82.f, 200.f, [this]{ m_replayTools=false; });
         m_building = 1;
         toggle("Safe Noclip", 45.f, &noclip);
         toggle("Auto Clicker", 12.f, &autoclick);
@@ -559,7 +577,7 @@ class NicoPopup : public Popup {
 
         m_building = 2;
         m_theme = button("", 0.f, 45.f, 300.f, [] {
-            Mod::get()->setSavedValue<int>("theme", (themeIndex() + 1) % 20);
+            Mod::get()->setSavedValue<int>("theme", (themeIndex() + 1) % 26);
         });
         m_size = button("", 0.f, 12.f, 300.f, [] {
             Mod::get()->setSavedValue<int>("button-size", (Mod::get()->getSavedValue<int>("button-size", 1) + 1) % 3);
@@ -606,10 +624,19 @@ class NicoPopup : public Popup {
         feature("Move window right", 80.f, -45.f, [this]{ m_mainLayer->setPositionX(m_mainLayer->getPositionX()+10.f); });
         feature("Performance monitor", -80.f, -76.f, []{ performance = !performance; });
         feature("Replay HUD", 80.f, -76.f, []{ showHud = !showHud; });
-        m_perf = text("", 0.f, -103.f);
+        feature("Random theme", -80.f, -76.f, []{ static std::mt19937 rng(std::random_device{}()); customTheme=false; Mod::get()->setSavedValue<int>("theme", std::uniform_int_distribution<int>(0,25)(rng)); });
+        feature("Reset window", 80.f, -76.f, [this]{ m_mainLayer->setScale(1.f); m_mainLayer->setPosition(CCPoint{CCDirector::get()->getWinSize().width/2.f, CCDirector::get()->getWinSize().height/2.f}); });
+        button("Previous", -125.f, -91.f, 90.f, [this]{ if(m_specialPage) --m_specialPage; });
+        button("Next", 125.f, -91.f, 90.f, [this]{ ++m_specialPage; });
+        m_perf = text("", 0.f, -108.f);
         m_building = -1;
         this->scheduleUpdate();
         this->refresh();
+        static std::mt19937 surpriseRng(std::random_device{}());
+        if(std::uniform_int_distribution<int>(1,100000)(surpriseRng)==1) {
+            auto ghost=text("BOO!",0.f,0.f); ghost->setScale(.1f); ghost->setZOrder(100);
+            ghost->runAction(CCSequence::create(CCScaleTo::create(.25f,2.f),CCDelayTime::create(.6f),CCFadeOut::create(.4f),nullptr));
+        }
         m_mainLayer->setScale(.85f);
         m_mainLayer->runAction(CCEaseBackOut::create(CCScaleTo::create(.22f, 1.f)));
         return true;
@@ -619,12 +646,23 @@ public:
     void update(float) override {
         if (!m_search || !m_perf) return;
         auto q = m_search->getString();
+        if(m_editInfo) {
+            if(inputs.empty()) m_editInfo->setString("No inputs loaded");
+            else { m_editIndex=std::min(m_editIndex,inputs.size()-1); auto const& in=inputs[m_editIndex]; m_editInfo->setString(fmt::format("Input {}/{} | Frame {} | {}",m_editIndex+1,inputs.size(),in.frame,in.down?"Press":"Release").c_str()); }
+        }
+        size_t match=0;
         for (auto const& [node, name] : m_features) {
             auto a = name; auto b = q;
             for (auto& c : a) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             for (auto& c : b) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-            node->setVisible(tab == 4 && !m_selecting && a.find(b) != std::string::npos);
+            bool found=a.find(b)!=std::string::npos;
+            size_t index=found?match++:0;
+            bool visible=found && index/6==m_specialPage;
+            node->setVisible(tab==4 && !m_selecting && visible);
+            if(visible) { auto center=m_buttonMenu->getContentSize(); node->setPosition({center.width/2+(index%2?80.f:-80.f),center.height/2+17.f-31.f*((index%6)/2)}); }
+
         }
+        if(m_specialPage && m_specialPage*6>=match) m_specialPage=0;
         m_perf->setVisible(tab == 4 && !m_selecting && performance);
         m_perf->setString(fmt::format("FPS: {:.1f} | TPS: {:.1f} | Inputs: {}", measuredFPS, measuredTPS, inputs.size()).c_str());
     }
