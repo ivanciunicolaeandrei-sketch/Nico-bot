@@ -297,66 +297,30 @@ public:
         art->drawSegment({-205,70},{205,70},.45f,ink);
         art->drawSegment({-205,-115},{205,-115},.45f,ink);
         int theme = themeIndex();
-        if (theme == 4) {
-            for(int i=0;i<90;++i) {
-                float x = float((i*137)%420)-210, y=float((i*73)%260)-130;
-                art->drawDot({x,y}, .5f+(i%3)*.4f,{.75f,.8f,1.f,.25f+.18f*std::sin(phase*2+i)});
-            }
-            for(int i=0;i<12;++i) art->drawDot({-165.f+i*2.f,90.f-i*3.f},22.f-i,{.3f,.2f,.8f,.035f});
-        } else if(theme == 5) {
-            for(int i=0;i<5;++i) {
-                float x=-210.f+i*8;
-                art->drawSegment({x,-130},{x,130},.7f,ink);
-                art->drawSegment({-210,125.f-i*5},{210,125.f-i*5},.5f,ink);
-            }
-        } else if(theme == 6) {
-            for(int i=0;i<12;++i) {
-                float y=-130.f+i*23;
-                CCPoint spike[]={{-215,y},{-190.f+(i%3)*6,y+10},{-215,y+20}};
-                art->drawPolygon(spike,3,ink,0,ink);
-            }
-        } else if(theme == 7) {
-            for(int i=0;i<8;++i) {
-                float y=-115.f+i*32, x=-195.f+(i%2)*12;
-                CCPoint crystal[]={{x-10,y},{x-6,y+15},{x+4,y+20},{x+10,y+2},{x+3,y-12}};
-                art->drawPolygon(crystal,5,{.45f,.18f,.65f,.25f},.6f,ink);
-                art->drawSegment({x+4,y+20},{x+3,y-12},.6f,ink);
-            }
+        // Individual procedural motifs: 26 distinct combinations of geometry and motion.
+        for(int i=0;i<22;++i) {
+            float x=(i%2 ? 1.f:-1.f)*(175.f+float((i*13)%30));
+            float y=std::fmod(float(i*37)+phase*(5.f+theme),250.f)-125.f;
+            float r=3.f+float((i+theme)%7);
+            float a=phase*.25f+i+theme;
+            int sides=3+theme%7;
+            ccColor4F faint{ink.r,ink.g,ink.b,.12f};
+            if(theme%5==0) { art->drawDot({x,y},r*1.6f,faint); art->drawDot({x,y},1.f,ink); }
+            else if(theme%5==1) { art->drawSegment({x-r,y-r},{x+r,y+r},.7f,ink); art->drawSegment({x-r,y+r},{x+r,y-r},.7f,ink); }
+            else if(theme%5==2) { for(int j=0;j<sides;++j) {float t=a+j*6.283185f/sides,u=a+(j+1)*6.283185f/sides; art->drawSegment({x+r*std::cos(t),y+r*std::sin(t)},{x+r*std::cos(u),y+r*std::sin(u)},.65f,ink);} }
+            else if(theme%5==3) { art->drawSegment({x,y-r*2},{x,y+r*2},1.f,ink); art->drawDot({x,y+r*2},2.f,ink); }
+            else { CCPoint petal[]={{x-r,y},{x,y+r*2},{x+r,y},{x,y-r}}; art->drawPolygon(petal,4,faint,.6f,ink); }
         }
-        if (theme >= 8 && theme <= 14) {
-            for (int i=0;i<32;++i) {
-                float x=float((i*137)%390)-195;
-                float y=std::fmod(float(i*73)+phase*(theme==12?35.f:15.f),240.f)-120.f;
-                if(theme==8 || theme==14) {
-                    art->drawDot({x,y}, 3.f+i%7, {ink.r,ink.g,ink.b,.12f});
-                    art->drawDot({x-1,y+2},1.f,ink);
-                } else if(theme==9 || theme==10) {
-                    art->drawSegment({x,y},{x,y+8.f+i%12},.7f,ink);
-                    if(theme==9) art->drawSegment({x,y},{x+12,y},.7f,ink);
-                } else if(theme==11) {
-                    for(int k=0;k<3;++k) {float a=k*1.0472f; art->drawSegment({x-4*std::cos(a),y-4*std::sin(a)},{x+4*std::cos(a),y+4*std::sin(a)},.5f,ink);}
-                } else if(theme==12) {
-                    CCPoint flame[]={{x-4,y},{x+4,y},{x+2,y+12}}; art->drawPolygon(flame,3,ink,0,ink);
-                } else {
-                    art->drawDot({x,y},3.f,ink); art->drawDot({x+3,y+2},2.f,ink);
-                }
-            }
-        }
-        if (theme >= 16) {
-            for (int i=0;i<24;++i) {
-                float x=float((i*137)%390)-195, y=float((i*73)%240)-120;
-                float r=5.f+3.f*std::sin(phase+i);
-                if(theme==16) { art->drawSegment({x,y},{x+8,y+12},1.f,ink); art->drawDot({x+8,y+12},r,ink); }
-                else if(theme==17) { art->drawDot({x,y},r,ink); art->drawDot({x+5,y},r,ink); }
-                else if(theme==18) { CCPoint p[]={{x-r,y},{x,y+r},{x+r,y},{x,y-r}}; art->drawPolygon(p,4,{0,0,0,0},.7f,ink); }
-                else { art->drawSegment({x-r,y},{x+r,y},.7f,ink); art->drawSegment({x,y-r},{x,y+r},.7f,ink); }
-            }
+        for(int j=0;j<8;++j) {
+            float y=-112.f+j*29.f;
+            art->drawSegment({-212,y},{-207,y+5},.8f,ink);
+            art->drawSegment({212,y},{207,y+5},.8f,ink);
         }
         for(int band=0;band<5;++band) {
             CCPoint prev;
             for(int j=0;j<=64;++j) {
                 float y=-130.f+j*260.f/64.f;
-                float x=190.f+12.f*std::sin(y*.032f+phase*1.2f+band*.36f)+5.f*std::sin(y*.06f-phase*.7f);
+                float x=185.f+12.f*std::sin(y*.032f+phase*1.2f+band*.36f)+5.f*std::sin(y*.06f-phase*.7f);
                 CCPoint pt{x,y};
                 if(j) art->drawSegment(prev,pt, .65f+band*.16f,{ink.r,ink.g,ink.b,.13f+band*.025f});
                 prev=pt;
@@ -366,7 +330,7 @@ public:
 };
 
 class NicoPopup : public Popup {
-    struct Btn { CCScale9Sprite* bg; CCLabelBMFont* label; CCMenuItemSpriteExtra* item; };
+    struct Btn { CCDrawNode* bg; CCLabelBMFont* label; CCMenuItemSpriteExtra* item; };
     struct Switch { CCScale9Sprite* track; CCDrawNode* knob; bool* value; };
     TextInput* m_search = nullptr;
     TextInput* m_color = nullptr;
@@ -382,6 +346,7 @@ class NicoPopup : public Popup {
     std::array<Btn, 5> m_tabs{};
     std::array<Btn, 5> m_rows{};
     std::vector<Switch> m_switches;
+    std::vector<Btn> m_controls;
     std::vector<std::pair<CCNode*, int>> m_paged;
     std::vector<std::string> m_names;
     size_t m_page = 0;
@@ -396,13 +361,7 @@ class NicoPopup : public Popup {
     Btn button(char const* text, float x, float y, float w, F action) {
         auto node = CCNode::create();
         node->setContentSize({w, 25.f});
-        auto edge = box(w + 1.f, 26.f, accent());
-        edge->setPosition({w / 2, 12.5f});
-        edge->setOpacity(105);
-        node->addChild(edge);
-        // Visible individual control outline.
-        auto bg = box(w, 25.f, {27, 30, 43});
-        bg->setOpacity(255);
+        auto bg = CCDrawNode::create();
         node->addChild(bg);
         auto label = CCLabelBMFont::create(text, "chatFont.fnt");
         label->setPosition({w / 2, 13.f});
@@ -414,7 +373,9 @@ class NicoPopup : public Popup {
         });
         m_buttonMenu->addChildAtPosition(item, Anchor::Center, {x, y});
         if (m_building >= 0) m_paged.push_back({item, m_building});
-        return {bg, label, item};
+        Btn result{bg, label, item};
+        m_controls.push_back(result);
+        return result;
     }
 
     void toggle(char const* text, float y, bool* value) {
@@ -431,12 +392,24 @@ class NicoPopup : public Popup {
         m_switches.push_back({track, knob, value});
     }
 
+    void paint(Btn const& b, bool on) {
+        auto c = accent(); auto p = panelColor();
+        float w = b.item->getContentSize().width;
+        bool nav = false; for(auto const& t : m_tabs) if(t.item == b.item) nav = true;
+        float h = 25.f, k = nav ? 8.f : 4.f;
+        ccColor4F ink{c.r/255.f,c.g/255.f,c.b/255.f,1.f};
+        ccColor4F fill{p.r/255.f*.5f+.07f,p.g/255.f*.5f+.08f,p.b/255.f*.5f+.10f,1.f};
+        if(on) fill = {ink.r*.32f,ink.g*.32f,ink.b*.32f,1.f};
+        CCPoint shape[]={{k,0},{w-k,0},{w,h/2},{w-k,h},{k,h},{0,h/2}};
+        b.bg->clear(); b.bg->drawPolygon(shape,6,fill,.65f,{ink.r,ink.g,ink.b,on?1.f:.45f});
+        b.bg->drawSegment({k+3,2},{on?w-k-3:k+12,2},on?1.5f:.8f,ink);
+        b.label->setColor({240,245,255});
+    }
     void set(Btn const& b, std::string const& text, bool on) {
         b.label->setString(text.c_str());
         b.label->limitLabelWidth(b.item->getContentSize().width - 10.f, .7f, .1f);
-        b.bg->setColor(on ? accent() : ccColor3B{27, 30, 43});
-        b.label->setColor(on ? ccColor3B{12, 15, 24} : ccColor3B{235, 239, 250});
-        b.bg->setOpacity(255);
+        paint(b, on);
+
     }
 
     CCLabelBMFont* text(char const* value, float x, float y) {
@@ -455,9 +428,11 @@ class NicoPopup : public Popup {
     }
 
     void refresh() {
+        for(auto const& b : m_controls) paint(b,false);
         for (auto const& [node, page] : m_paged) node->setVisible(page == tab || (page == 5 && tab == 0 && m_replayTools) || (page == 6 && tab == 0));
-        char const* titles[] = {"Replay", "Assist", "Settings", "Visuals", "special:3"};
+        char const* titles[] = {"01 Replay", "02 Assist", "03 Setup", "04 Visuals", "05 special:3"};
         set(m_selector, titles[tab], false);
+        m_selector.item->setVisible(false);
         for (int i = 0; i < 5; ++i) {
             set(m_tabs[i], titles[i], tab == i);
             auto item = m_tabs[i].item;
@@ -510,14 +485,14 @@ class NicoPopup : public Popup {
         auto art = ThemeArt::create();
         m_mainLayer->addChildAtPosition(art, Anchor::Center, {0.f, 0.f});
         art->setZOrder(-1);
-        text("NICO / STUDIO", -120.f, 116.f)->setScale(1.f);
+        text("NICO // NOVA", -120.f, 116.f)->setScale(1.f);
         text("Created by: nicolaegg/orbitplayer", 0.f, -122.f)->setScale(.45f);
         m_selector = button("Replay", 150.f, 115.f, 100.f, [this] { tab = (tab + 1) % 5; });
         for (int i = 0; i < 5; ++i)
             m_tabs[i] = button("", -164.f + 82.f * i, 87.f, 78.f, [this, i] { tab = i; m_selecting = false; });
 
         m_building = 0;
-        text("MACRO LIBRARY", -140.f, 62.f);
+        text("01 / VAULT", -140.f, 62.f);
         for (size_t i = 0; i < 5; ++i) {
             m_rows[i] = button("-", -140.f, 39.f - 27.f * i, 120.f, [this, i] {
                 size_t n = m_page * 5 + i;
@@ -698,8 +673,8 @@ class DragButton : public CCLayer {
         m_icon = CCNode::create();
         auto color = accent();
         auto circle = CCDrawNode::create();
-        circle->drawDot({0.f, 0.f}, m_radius, {1.f, 1.f, 1.f, 1.f});
-        circle->drawDot({0.f, 0.f}, m_radius - 2.f, {color.r / 255.f, color.g / 255.f, color.b / 255.f, 1.f});
+        circle->drawDot({0.f, 0.f}, m_radius, {color.r/255.f,color.g/255.f,color.b/255.f,1.f});
+        circle->drawDot({0.f, 0.f}, m_radius - 2.f, {.04f,.06f,.10f,1.f});
         m_icon->addChild(circle);
         auto letter = CCLabelBMFont::create("N", "bigFont.fnt");
         letter->setScale(m_radius / 25.f);
