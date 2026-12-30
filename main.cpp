@@ -11,7 +11,8 @@ struct Input { int frame; int button; bool p1; bool down; };
 enum class Mode { Off, Record, Replay };
 
 static Mode mode = Mode::Off;
-static std::vector<Input> inputs;
+static std::vector<Input> inputs, lastRun;
+static std::string selected;
 static size_t nextInput = 0;
 static int current = 0, clickTick = 0;
 static bool injecting = false, noclip = false, autoclick = false;
@@ -59,6 +60,8 @@ class $modify(PlayLayer) {
             this->handleButton(false, 1, false);
             injecting = false;
         }
+        if (mode == Mode::Record && std::any_of(inputs.begin(), inputs.end(), [](Input const& i) { return i.down; }))
+            lastRun = inputs;
         PlayLayer::resetLevel();
         int now = m_gameState.m_currentProgress;
         if (mode == Mode::Record)
@@ -67,6 +70,15 @@ class $modify(PlayLayer) {
         while (nextInput < inputs.size() && inputs[nextInput].frame < now) ++nextInput;
         current = now;
         clickTick = 0;
+    }
+
+    void levelComplete() {
+        if (mode == Mode::Record) {
+            lastRun = inputs;
+            mode = Mode::Off;
+            log::info("Recording finished with {} inputs", inputs.size());
+        }
+        PlayLayer::levelComplete();
     }
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
@@ -78,6 +90,18 @@ class $modify(PlayLayer) {
 class $modify(CCScheduler) {
     void update(float dt) {
         CCScheduler::update(PlayLayer::get() ? dt * speed : dt);
+        auto pl = PlayLayer::get();
+        if (!pl) return;
+        auto hud = static_cast<CCLabelBMFont*>(pl->getChildByID("hud"_spr));
+        if (!hud) {
+            hud = CCLabelBMFont::create(" ", "chatFont.fnt");
+            hud->setID("hud"_spr);
+            hud->setPosition({CCDirector::get()->getWinSize().width / 2, 12.f});
+            pl->addChild(hud, 1000);
+        }
+        hud->setVisible(mode != Mode::Off);
+        if (mode != Mode::Off)
+            hud->setString(fmt::format("{}  inputs {}  frame {}", mode == Mode::Record ? "REC" : "PLAY", inputs.size(), current).c_str());
     }
 };
 
@@ -117,25 +141,63 @@ static void toast(std::string const& text) {
 }
 
 static void save(std::string const& name) {
+    auto const& run = inputs.empty() ? lastRun : inputs;
+    if (run.empty()) return toast("Nothing recorded yet");
     std::string data;
-    for (auto const& i : inputs)
+    for (auto const& i : run)
         data += fmt::format("{} {} {} {}\n", i.frame, i.button, int(i.p1), int(i.down));
-    if (utils::file::writeString(macroPath(name), data).isOk()) {
-        remember(name);
-        toast("Saved " + name);
-    } else toast("Save failed");
+    auto result = utils::file::writeString(macroPath(name), data);
+    if (result.isErr()) {
+        log::error("Save failed: {}", result.unwrapErr());
+        return toast("Save failed");
+    }
+    remember(name);
+    selected = name;
+    toast(fmt::format("Saved {} ({} inputs)", name, run.size()));
 }
 
 static void load(std::string const& name) {
     auto text = utils::file::readString(macroPath(name));
     if (text.isErr()) return toast("No macro with that name");
-    inputs.clear();
-    nextInput = 0;
+    std::vector<Input> read;
     std::istringstream in(text.unwrap());
     Input i;
-    while (in >> i.frame >> i.button >> i.p1 >> i.down) inputs.push_back(i);
+    bool bad = false;
+    while (in >> i.frame >> i.button >> i.p1 >> i.down) {
+        bad = bad || i.frame < 0 || i.button < 1 || i.button > 3;
+        read.push_back(i);
+    }
+    if (bad || !in.eof()) return toast("Macro file is damaged");
+    if (read.empty()) return toast("That macro is empty. Record it again");
+    inputs = read;
+    lastRun.clear();
+    nextInput = 0;
+    selected = name;
     remember(name);
+    log::info("Loaded {} with {} inputs", name, inputs.size());
     toast(fmt::format("Loaded {} inputs", inputs.size()));
+}
+
+static void removeMacro(std::string const& name) {
+    std::error_code ec;
+    std::filesystem::remove(std::filesystem::path(std::string(macroPath(name).string())), ec);
+    std::string data;
+    for (auto const& n : readNames())
+        if (n != name) data += n + "\n";
+    (void) utils::file::writeString(Mod::get()->getSaveDir() / "index.txt", data);
+}
+
+static void renameMacro(std::string const& to) {
+    if (selected.empty()) return toast("Tap a macro in the list first");
+    if (to == selected) return toast("Type a new name first");
+    if (utils::file::readString(macroPath(to)).isOk()) return toast("That name is taken");
+    auto text = utils::file::readString(macroPath(selected));
+    if (text.isErr() || utils::file::writeString(macroPath(to), text.unwrap()).isErr())
+        return toast("Rename failed");
+    removeMacro(selected);
+    remember(to);
+    selected = to;
+    toast("Renamed to " + to);
 }
 
 class NicoPopup : public Popup {
@@ -146,6 +208,7 @@ class NicoPopup : public Popup {
     std::array<Btn, 5> m_rows{};
     std::vector<std::string> m_names;
     size_t m_page = 0;
+    std::string m_armed;
 
     template <class F>
     Btn button(char const* text, float x, float y, float w, F action) {
@@ -215,8 +278,10 @@ class NicoPopup : public Popup {
         }
         button("More", -140.f, -100.f, 70.f, [this] { ++m_page; });
 
-        m_name = TextInput::create(240.f, "Macro name");
-        m_mainLayer->addChildAtPosition(m_name, Anchor::Center, {68.f, 75.f});
+        m_name = TextInput::create(185.f, "Macro name");
+        if (!selected.empty()) m_name->setString(selected);
+        m_mainLayer->addChildAtPosition(m_name, Anchor::Center, {40.f, 75.f});
+        button("Type", 170.f, 75.f, 52.f, [this] { m_name->focus(); });
 
         m_record = button("Record", -15.f, 38.f, 78.f, [] {
             mode = mode == Mode::Record ? Mode::Off : Mode::Record;
@@ -230,7 +295,19 @@ class NicoPopup : public Popup {
         });
         button("Save", -15.f, 7.f, 78.f, [this] { save(clean(m_name->getString())); });
         button("Load", 68.f, 7.f, 78.f, [this] { load(clean(m_name->getString())); });
+        button("Rename", -15.f, -94.f, 78.f, [this] { renameMacro(clean(m_name->getString())); });
+        button("Delete", 68.f, -94.f, 78.f, [this] {
+            if (selected.empty()) return toast("Tap a macro in the list first");
+            if (m_armed != selected) {
+                m_armed = selected;
+                return toast("Tap Delete again to remove " + selected);
+            }
+            removeMacro(selected);
+            selected.clear();
+            m_armed.clear();
+        });
         button("Clear", 151.f, 7.f, 78.f, [] {
+            lastRun.clear();
             inputs.clear();
             nextInput = 0;
         });
