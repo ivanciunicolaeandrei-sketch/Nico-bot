@@ -805,7 +805,7 @@ class NicoPopup : public Popup {
         set(m_tps, fmt::format("TPS: {}", tps), tps != 240);
         set(m_toolsBtn, "Macro Tools / Repair", true);
         set(m_macroTab, "Macro", m_toolPage == 0);
-        set(m_editTab, "Inputs", m_toolPage == 1);
+        set(m_editTab, m_toolPage == 2 ? "Utilities" : "Inputs", m_toolPage != 0);
         char const* titles[] = {"Replay", "Assist", "Setup", "Visuals", "special:3"};
         set(m_selector, titles[tab], false);
         m_selector.item->setVisible(false);
@@ -938,7 +938,7 @@ class NicoPopup : public Popup {
         m_building = 5;
         button("Back", -125.f, -102.f, 90.f, [this] { m_replayTools = false; });
         m_macroTab = button("Macro", -15.f, -102.f, 115.f, [this] { m_toolPage = 0; });
-        m_editTab = button("Inputs", 110.f, -102.f, 115.f, [this] { m_toolPage = 1; });
+        m_editTab = button("Inputs", 110.f, -102.f, 115.f, [this] { m_toolPage = m_toolPage == 1 ? 2 : 1; });
 
         m_building = 8;
         button("Auto name", -105.f, 22.f, 100.f, [this] { m_name->setString(freeName(clean(levelName))); });
@@ -988,6 +988,42 @@ class NicoPopup : public Popup {
             nextInput = 0;
         });
 
+        m_building = 10;
+        text("Macro utilities", 0.f, 53.f);
+        button("Validate", -105.f, 22.f, 100.f, [] {
+            if (inputs.empty()) return toast("No macro loaded");
+            size_t invalid = 0;
+            for (size_t i = 0; i < inputs.size(); ++i) {
+                auto const& in = inputs[i];
+                if (in.frame < 0 || in.button < 1 || in.button > 3 || (i && in.frame < inputs[i-1].frame)) ++invalid;
+            }
+            toast(fmt::format("{} invalid inputs", invalid));
+        });
+        button("Trim end", 0.f, 22.f, 100.f, [this] {
+            if (mode != Mode::Off || m_editIndex >= inputs.size()) return toast("Select an input first");
+            cleared = inputs;
+            inputs.erase(inputs.begin() + m_editIndex + 1, inputs.end());
+            lastRun.clear(); nextInput = 0;
+            toast("Trimmed after selected input");
+        });
+        button("Version backup", 105.f, 22.f, 100.f, [] {
+            if (mode != Mode::Off || inputs.empty()) return toast("Stop and load a macro first");
+            auto name = freeName(clean(levelName) + "-version");
+            if (utils::file::writeString(macroPath(name), serialize(inputs)).isErr()) return toast("Backup failed");
+            remember(name); toast("Version saved: " + name);
+        });
+        button("60 TPS", -105.f, -8.f, 100.f, [] { if (mode == Mode::Off) tps = 60; });
+        button("120 TPS", 0.f, -8.f, 100.f, [] { if (mode == Mode::Off) tps = 120; });
+        button("240 TPS", 105.f, -8.f, 100.f, [] { if (mode == Mode::Off) tps = 240; });
+        button("360 TPS", -105.f, -38.f, 100.f, [] { if (mode == Mode::Off) tps = 360; });
+        button("Statistics", 0.f, -38.f, 100.f, [] {
+            size_t presses = 0;
+            for (auto const& in : inputs) if (in.down) ++presses;
+            toast(fmt::format("{} inputs | {} presses | {} TPS", inputs.size(), presses, macroTps));
+        });
+        button("Undo trim", 105.f, -38.f, 100.f, [] {
+            if (mode == Mode::Off && !cleared.empty()) { inputs.swap(cleared); lastRun.clear(); nextInput = 0; }
+        });
         m_building = 9;
         m_editInfo = text("Input editor", 0.f, 53.f);
         button("First", -117.f, 22.f, 74.f, [this] { m_editIndex = 0; });
