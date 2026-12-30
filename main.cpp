@@ -19,7 +19,7 @@ static int current = 0, clickTick = 0;
 static bool injecting = false, noclip = false, autoclick = false;
 static float speed = 1.f;
 static bool showHud = true;
-static bool showTPS = false, showFPS = false;
+static bool showTPS = false, showFPS = false, showInputs = false, showFrame = false;
 static float measuredTPS = 0.f, measuredFPS = 0.f, sampleTime = 0.f;
 static int ticks = 0, frames = 0;
 static int clickPeriod = 20;
@@ -120,6 +120,8 @@ class $modify(CCScheduler) {
             info = fmt::format("{}  inputs {}  frame {}", mode == Mode::Record ? "REC" : "PLAY", inputs.size(), current);
         if (showTPS) info += fmt::format("  TPS: {:.0f}", measuredTPS);
         if (showFPS) info += fmt::format("  FPS: {:.0f}", measuredFPS);
+        if (showInputs) info += fmt::format("  Inputs: {}", inputs.size());
+        if (showFrame) info += fmt::format("  Frame: {}", current);
         hud->setVisible(!info.empty());
         hud->setString(info.c_str());
     }
@@ -232,13 +234,13 @@ static void renameMacro(std::string const& to) {
 static bool menuOpen = false;
 static int tab = 0;
 
-static int themeIndex() { return std::clamp(Mod::get()->getSavedValue<int>("theme", 0), 0, 7); }
+static int themeIndex() { return std::clamp(Mod::get()->getSavedValue<int>("theme", 0), 0, 15); }
 static ccColor3B panelColor() {
-    static ccColor3B const colors[] = {{9,18,29},{10,18,38},{23,13,35},{9,28,23},{18,12,42},{42,30,12},{40,9,15},{31,15,43}};
+    static ccColor3B const colors[] = {{9,18,29},{10,18,38},{23,13,35},{9,28,23},{18,12,42},{42,30,12},{40,9,15},{31,15,43},{15,65,85},{30,10,45},{3,22,12},{20,45,65},{55,15,5},{55,25,42},{5,35,65},{20,23,35}};
     return colors[themeIndex()];
 }
 static ccColor3B accent() {
-    static ccColor3B const colors[] = {{0, 175, 230}, {40, 120, 255}, {145, 90, 255}, {30, 180, 125}, {123, 120, 255}, {255, 197, 65}, {240, 48, 65}, {200, 125, 255}};
+    static ccColor3B const colors[] = {{0, 175, 230}, {40, 120, 255}, {145, 90, 255}, {30, 180, 125}, {123, 120, 255}, {255, 197, 65}, {240, 48, 65}, {200, 125, 255},{100,220,255},{255,60,200},{40,255,100},{180,230,255},{255,100,30},{255,150,190},{50,190,240},{190,200,255}};
     return colors[themeIndex()];
 }
 
@@ -298,6 +300,25 @@ public:
                 art->drawSegment({x+4,y+20},{x+3,y-12},.6f,ink);
             }
         }
+        if (theme >= 8 && theme <= 14) {
+            for (int i=0;i<32;++i) {
+                float x=float((i*137)%390)-195;
+                float y=std::fmod(float(i*73)+phase*(theme==12?35.f:15.f),240.f)-120.f;
+                if(theme==8 || theme==14) {
+                    art->drawDot({x,y}, 3.f+i%7, {ink.r,ink.g,ink.b,.12f});
+                    art->drawDot({x-1,y+2},1.f,ink);
+                } else if(theme==9 || theme==10) {
+                    art->drawSegment({x,y},{x,y+8.f+i%12},.7f,ink);
+                    if(theme==9) art->drawSegment({x,y},{x+12,y},.7f,ink);
+                } else if(theme==11) {
+                    for(int k=0;k<3;++k) {float a=k*1.0472f; art->drawSegment({x-4*std::cos(a),y-4*std::sin(a)},{x+4*std::cos(a),y+4*std::sin(a)},.5f,ink);}
+                } else if(theme==12) {
+                    CCPoint flame[]={{x-4,y},{x+4,y},{x+2,y+12}}; art->drawPolygon(flame,3,ink,0,ink);
+                } else {
+                    art->drawDot({x,y},3.f,ink); art->drawDot({x+3,y+2},2.f,ink);
+                }
+            }
+        }
         for(int band=0;band<5;++band) {
             CCPoint prev;
             for(int j=0;j<=64;++j) {
@@ -336,10 +357,11 @@ class NicoPopup : public Popup {
         node->setContentSize({w, 25.f});
         auto edge = box(w + 2.f, 27.f, accent());
         edge->setPosition({w / 2, 12.5f});
-        edge->setOpacity(0);
-        // No decorative border.
+        edge->setOpacity(190);
+        node->addChild(edge);
+        // Visible individual control outline.
         auto bg = box(w, 25.f, {24, 27, 36});
-        bg->setOpacity(65);
+        bg->setOpacity(255);
         node->addChild(bg);
         auto label = CCLabelBMFont::create(text, "chatFont.fnt");
         label->setPosition({w / 2, 13.f});
@@ -372,7 +394,7 @@ class NicoPopup : public Popup {
         b.label->setString(text.c_str());
         b.label->limitLabelWidth(b.item->getContentSize().width - 10.f, .7f, .1f);
         b.bg->setColor(on ? accent() : panelColor());
-        b.bg->setOpacity(on ? 180 : 85);
+        b.bg->setOpacity(255);
     }
 
     CCLabelBMFont* text(char const* value, float x, float y) {
@@ -418,7 +440,7 @@ class NicoPopup : public Popup {
         set(m_record, "Record", mode == Mode::Record);
         set(m_replay, mode == Mode::Replay ? "[X] Replay" : "[ ] Replay", mode == Mode::Replay);
         set(m_speed, fmt::format("Speed: {}x", speed), speed != 1.f);
-        char const* themes[] = {"Cyan", "Blue", "Purple", "Green", "Galaxy", "Golden", "Bloodbath", "Amethyst"};
+        char const* themes[] = {"Cyan", "Blue", "Purple", "Green", "Galaxy", "Golden", "Bloodbath", "Amethyst", "Frutiger Aero", "Cyberpunk", "Matrix", "Frost", "Inferno", "Sakura", "Ocean", "PS3"};
         set(m_theme, fmt::format("Theme: {}", themes[themeIndex()]), false);
         char const* sizes[] = {"Small", "Medium", "Large"};
         set(m_size, fmt::format("Button size: {}", sizes[Mod::get()->getSavedValue<int>("button-size", 1) % 3]), false);
@@ -505,7 +527,7 @@ class NicoPopup : public Popup {
 
         m_building = 2;
         m_theme = button("", 0.f, 45.f, 300.f, [] {
-            Mod::get()->setSavedValue<int>("theme", (themeIndex() + 1) % 8);
+            Mod::get()->setSavedValue<int>("theme", (themeIndex() + 1) % 16);
         });
         m_size = button("", 0.f, 12.f, 300.f, [] {
             Mod::get()->setSavedValue<int>("button-size", (Mod::get()->getSavedValue<int>("button-size", 1) + 1) % 3);
@@ -529,7 +551,8 @@ class NicoPopup : public Popup {
         toggle("Replay HUD", 45.f, &showHud);
         toggle("TPS counter", 12.f, &showTPS);
         toggle("FPS counter", -21.f, &showFPS);
-        text("Live command ticks and scheduler updates", 0.f, -65.f);
+        toggle("Input counter", -54.f, &showInputs);
+        toggle("Frame counter", -87.f, &showFrame);
         m_building = -1;
         this->refresh();
         m_mainLayer->setScale(.85f);
