@@ -17,6 +17,10 @@ static std::string selected;
 static size_t nextInput = 0;
 static int current = 0, clickTick = 0;
 static bool injecting = false, noclip = false, autoclick = false;
+static bool inputBuffer = false, autoSave = false, animateArt = true;
+static std::vector<Input> pending;
+static void save(std::string const& name);
+static std::string clean(std::string name);
 static float speed = 1.f;
 static bool showHud = true;
 static bool showTPS = false, showFPS = false, showInputs = false, showFrame = false;
@@ -26,13 +30,14 @@ static int clickPeriod = 20;
 static std::string levelName = "macro";
 
 static bool assisted() {
-    return mode == Mode::Replay || noclip || autoclick || speed != 1.f;
+    return mode == Mode::Replay || noclip || autoclick || speed != 1.f || inputBuffer;
 }
 
 class $modify(GJBaseGameLayer) {
     void handleButton(bool down, int button, bool p1) {
         bool playing = PlayLayer::get();
         if (playing && mode == Mode::Replay && !injecting) return;
+        if (playing && inputBuffer && !injecting && mode != Mode::Replay) { pending.push_back({current, button, p1, down}); return; }
         GJBaseGameLayer::handleButton(down, button, p1);
         if (playing && mode == Mode::Record) inputs.push_back({current, button, p1, down});
     }
@@ -44,6 +49,10 @@ class $modify(GJBaseGameLayer) {
             if (pl->m_level) levelName = pl->m_level->m_levelName;
             // no saved progress once the bot or a cheat has helped
             if (assisted()) pl->m_isTestMode = true;
+            if (!isHalfTick && !pending.empty()) {
+                auto queued = std::move(pending); pending.clear();
+                if (mode != Mode::Replay && inputBuffer) { injecting = true; for (auto const& in : queued) this->handleButton(in.down, in.button, in.p1); injecting = false; }
+            }
             if (mode == Mode::Replay) {
                 injecting = true;
                 while (nextInput < inputs.size() && inputs[nextInput].frame <= current) {
@@ -63,6 +72,7 @@ class $modify(GJBaseGameLayer) {
 
 class $modify(PlayLayer) {
     void resetLevel() {
+        pending.clear();
         if (mode == Mode::Replay) {
             injecting = true;
             this->handleButton(false, 1, true);
@@ -84,6 +94,7 @@ class $modify(PlayLayer) {
     void levelComplete() {
         if (mode == Mode::Record) {
             lastRun = inputs;
+            if (autoSave && !inputs.empty()) save(clean(levelName));
             mode = Mode::Off;
             log::info("Recording finished with {} inputs", inputs.size());
         }
@@ -234,13 +245,13 @@ static void renameMacro(std::string const& to) {
 static bool menuOpen = false;
 static int tab = 0;
 
-static int themeIndex() { return std::clamp(Mod::get()->getSavedValue<int>("theme", 0), 0, 15); }
+static int themeIndex() { return std::clamp(Mod::get()->getSavedValue<int>("theme", 0), 0, 19); }
 static ccColor3B panelColor() {
-    static ccColor3B const colors[] = {{9,18,29},{10,18,38},{23,13,35},{9,28,23},{18,12,42},{42,30,12},{40,9,15},{31,15,43},{15,65,85},{30,10,45},{3,22,12},{20,45,65},{55,15,5},{55,25,42},{5,35,65},{20,23,35}};
+    static ccColor3B const colors[] = {{9,18,29},{10,18,38},{23,13,35},{9,28,23},{18,12,42},{42,30,12},{40,9,15},{31,15,43},{15,65,85},{30,10,45},{3,22,12},{20,45,65},{55,15,5},{55,25,42},{5,35,65},{20,23,35},{12,32,24},{35,15,35},{12,18,38},{35,27,18}};
     return colors[themeIndex()];
 }
 static ccColor3B accent() {
-    static ccColor3B const colors[] = {{0, 175, 230}, {40, 120, 255}, {145, 90, 255}, {30, 180, 125}, {123, 120, 255}, {255, 197, 65}, {240, 48, 65}, {200, 125, 255},{100,220,255},{255,60,200},{40,255,100},{180,230,255},{255,100,30},{255,150,190},{50,190,240},{190,200,255}};
+    static ccColor3B const colors[] = {{0, 175, 230}, {40, 120, 255}, {145, 90, 255}, {30, 180, 125}, {123, 120, 255}, {255, 197, 65}, {240, 48, 65}, {200, 125, 255},{100,220,255},{255,60,200},{40,255,100},{180,230,255},{255,100,30},{255,150,190},{50,190,240},{190,200,255},{90,240,150},{255,110,190},{100,170,255},{255,210,130}};
     return colors[themeIndex()];
 }
 
@@ -268,7 +279,7 @@ public:
         scheduleUpdate(); update(0); return true;
     }
     void update(float dt) override {
-        phase += dt; art->clear();
+        if (animateArt) phase += dt; art->clear();
         auto c = accent(); auto b = panelColor();
         ccColor4F ink{c.r/255.f,c.g/255.f,c.b/255.f,.32f};
         CCPoint panel[] = {{-215,-135},{215,-135},{215,135},{-215,135}};
@@ -317,6 +328,16 @@ public:
                 } else {
                     art->drawDot({x,y},3.f,ink); art->drawDot({x+3,y+2},2.f,ink);
                 }
+            }
+        }
+        if (theme >= 16) {
+            for (int i=0;i<24;++i) {
+                float x=float((i*137)%390)-195, y=float((i*73)%240)-120;
+                float r=5.f+3.f*std::sin(phase+i);
+                if(theme==16) { art->drawSegment({x,y},{x+8,y+12},1.f,ink); art->drawDot({x+8,y+12},r,ink); }
+                else if(theme==17) { art->drawDot({x,y},r,ink); art->drawDot({x+5,y},r,ink); }
+                else if(theme==18) { CCPoint p[]={{x-r,y},{x,y+r},{x+r,y},{x,y-r}}; art->drawPolygon(p,4,{0,0,0,0},.7f,ink); }
+                else { art->drawSegment({x-r,y},{x+r,y},.7f,ink); art->drawSegment({x,y-r},{x,y+r},.7f,ink); }
             }
         }
         for(int band=0;band<5;++band) {
@@ -440,7 +461,7 @@ class NicoPopup : public Popup {
         set(m_record, "Record", mode == Mode::Record);
         set(m_replay, mode == Mode::Replay ? "[X] Replay" : "[ ] Replay", mode == Mode::Replay);
         set(m_speed, fmt::format("Speed: {}x", speed), speed != 1.f);
-        char const* themes[] = {"Cyan", "Blue", "Purple", "Green", "Galaxy", "Golden", "Bloodbath", "Amethyst", "Frutiger Aero", "Cyberpunk", "Matrix", "Frost", "Inferno", "Sakura", "Ocean", "PS3"};
+        char const* themes[] = {"Cyan", "Blue", "Purple", "Green", "Galaxy", "Golden", "Bloodbath", "Amethyst", "Frutiger Aero", "Cyberpunk", "Matrix", "Frost", "Inferno", "Sakura", "Ocean", "PS3", "Emerald Forest", "Vaporwave", "Sapphire", "Solar"};
         set(m_theme, fmt::format("Theme: {}", themes[themeIndex()]), false);
         char const* sizes[] = {"Small", "Medium", "Large"};
         set(m_size, fmt::format("Button size: {}", sizes[Mod::get()->getSavedValue<int>("button-size", 1) % 3]), false);
@@ -467,8 +488,9 @@ class NicoPopup : public Popup {
         auto art = ThemeArt::create();
         m_mainLayer->addChildAtPosition(art, Anchor::Center, {0.f, 0.f});
         art->setZOrder(-1);
-        text("NICO BOT", 0.f, 118.f)->setScale(1.f);
-        m_selector = button("Replay", 145.f, 90.f, 100.f, [this] { m_selecting = !m_selecting; });
+        text("NICO BOT", -110.f, 118.f)->setScale(1.f);
+        text("Created by: nicolaegg/orbitplayer", 0.f, -122.f)->setScale(.45f);
+        m_selector = button("Replay", 150.f, 115.f, 100.f, [this] { m_selecting = !m_selecting; });
         for (int i = 0; i < 4; ++i)
             m_tabs[i] = button("", 0.f, 55.f - 36.f * i, 180.f, [this, i] { tab = i; m_selecting = false; });
 
@@ -523,29 +545,26 @@ class NicoPopup : public Popup {
             speed = speed == 1.f ? .75f : speed == .75f ? .5f : speed == .5f ? .25f : speed == .25f ? 2.f : 1.f;
         });
         m_clickRate = button("", 0.f, -54.f, 300.f, [] { clickPeriod = clickPeriod == 20 ? 10 : clickPeriod == 10 ? 40 : 20; });
-        text("Helped runs do not save progress", 0.f, -90.f);
+        toggle("Input buffer (next tick)", -87.f, &inputBuffer);
 
         m_building = 2;
         m_theme = button("", 0.f, 45.f, 300.f, [] {
-            Mod::get()->setSavedValue<int>("theme", (themeIndex() + 1) % 16);
+            Mod::get()->setSavedValue<int>("theme", (themeIndex() + 1) % 20);
         });
         m_size = button("", 0.f, 12.f, 300.f, [] {
             Mod::get()->setSavedValue<int>("button-size", (Mod::get()->getSavedValue<int>("button-size", 1) + 1) % 3);
         });
-        button("Open macros folder", 0.f, -21.f, 300.f, [] {
-            (void) macroPath("macro");
-            (void) utils::file::openFolder(Mod::get()->getSaveDir() / "macros");
-        });
+        toggle("Animated theme effects", -21.f, &animateArt);
         button("Reset settings", 0.f, -54.f, 300.f, [] {
             Mod::get()->setSavedValue<int>("theme", 0);
             Mod::get()->setSavedValue<int>("button-size", 1);
             Mod::get()->setSavedValue<double>("button-x", -1.0);
             speed = 1.f;
-            noclip = autoclick = false;
+            noclip = autoclick = inputBuffer = autoSave = false; pending.clear();
             showTPS = showFPS = false; showHud = true; clickPeriod = 20;
             toast("Settings reset");
         });
-        text("Pause again to see button changes", 0.f, -90.f);
+        toggle("Auto save completed recordings", -87.f, &autoSave);
 
         m_building = 3;
         toggle("Replay HUD", 45.f, &showHud);
