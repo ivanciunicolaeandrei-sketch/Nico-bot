@@ -7,7 +7,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: if [ -f main.cpp ]; then mkdir -p src && mv main.cpp src/; fi
       - uses: geode-sdk/build-geode-mod@main
         with:
           combine: true
