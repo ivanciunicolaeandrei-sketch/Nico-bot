@@ -32,6 +32,12 @@ static int ticks = 0, frames = 0;
 static int clickPeriod = 20;
 static std::string levelName = "macro";
 static std::vector<Input> cleared;
+static int tps = 240, macroTps = 240;
+static bool hitboxes = false, stepper = false, stepQueued = false, dualClick = false, deathFlash = false;
+static bool inStep = false, lastStep = true, hookSeen = false, hookChecked = false, tpsUnsupported = false;
+static double tickClock = 0.0;
+static float flash = 0.f;
+static void autosave();
 static std::vector<int> presses;
 static int sessionAttempts = 0, noclipHits = 0, lastHitFrame = -100;
 static bool held = false, autoLoad = false;
@@ -52,13 +58,32 @@ static void stopRecording() {
     nextInput = 0;
     mode = Mode::Off;
 }
+// is this button currently held in the recording?
+static bool isDown(int button, bool p1) {
+    for (auto it = inputs.rbegin(); it != inputs.rend(); ++it)
+        if (it->button == button && it->p1 == p1) return it->down;
+    return false;
+}
+// after trimming to a checkpoint, release anything left stuck down
+static void closeHeld(int frame) {
+    for (int player = 0; player < 2; ++player)
+        for (int button = 1; button <= 3; ++button)
+            if (isDown(button, player == 1)) inputs.push_back({frame, button, player == 1, false});
+}
+static void shiftInput(size_t index, int by) {
+    if (mode != Mode::Off || index >= inputs.size()) return;
+    int low = index ? inputs[index - 1].frame : 0;
+    int high = index + 1 < inputs.size() ? inputs[index + 1].frame : inputs[index].frame + 100000;
+    inputs[index].frame = std::clamp(inputs[index].frame + by, low, std::max(low, high));
+    lastRun.clear();
+}
 static std::string duration(int frame) {
-    int sec = frame / 240;
+    int sec = frame / macroTps;
     return fmt::format("{}:{:02}", sec / 60, sec % 60);
 }
 
 static bool assisted() {
-    return mode == Mode::Replay || noclip || autoclick || speed != 1.f;
+    return mode == Mode::Replay || noclip || autoclick || speed != 1.f || tps != 240 || stepper || hitboxes;
 }
 
 class $modify(GJBaseGameLayer) {
@@ -70,7 +95,7 @@ class $modify(GJBaseGameLayer) {
             held = down;
             if (down) presses.push_back(current);
         }
-        if (playing && mode == Mode::Record) inputs.push_back({current, button, p1, down});
+        if (playing && mode == Mode::Record && down != isDown(button, p1)) inputs.push_back({current, button, p1, down});
     }
 
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
@@ -93,11 +118,61 @@ class $modify(GJBaseGameLayer) {
                 injecting = false;
             } else if (autoclick && !isHalfTick) {
                 ++clickTick;
-                if (clickTick % clickPeriod == 1) this->handleButton(true, 1, true);
-                if (clickTick % clickPeriod == 1 + clickPeriod / 2) this->handleButton(false, 1, true);
+                if (clickTick % clickPeriod == 1) {
+                    this->handleButton(true, 1, true);
+                    if (dualClick) this->handleButton(true, 1, false);
+                }
+                if (clickTick % clickPeriod == 1 + clickPeriod / 2) {
+                    this->handleButton(false, 1, true);
+                    if (dualClick) this->handleButton(false, 1, false);
+                }
             }
         }
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+    }
+
+    double getModifiedDelta(float dt) {
+        if (inStep) { hookSeen = true; return dt; }
+        return GJBaseGameLayer::getModifiedDelta(dt);
+    }
+
+    void update(float dt) {
+        if (!PlayLayer::get() || (tps == 240 && !stepper) || m_resumeTimer > 0) {
+            tickClock = 0.0;
+            GJBaseGameLayer::update(dt);
+            return;
+        }
+        double tick = 1.0 / tps;
+        int count = 0;
+        if (stepper) {
+            count = stepQueued ? 1 : 0;
+            stepQueued = false;
+        } else {
+            tickClock = std::min(tickClock + dt, .05);
+            count = static_cast<int>(tickClock / tick);
+            tickClock -= count * tick;
+        }
+        float tickDt = static_cast<float>(tick) * std::min(m_gameState.m_timeWarp, 1.f);
+        for (int i = 0; i < count; ++i) {
+            m_extraDelta = 0.0;
+            lastStep = i == count - 1;
+            inStep = true;
+            hookSeen = false;
+            GJBaseGameLayer::update(tickDt);
+            inStep = false;
+            if (!hookChecked) {
+                hookChecked = true;
+                if (!hookSeen) {
+                    tpsUnsupported = true;
+                    tps = 240;
+                    stepper = false;
+                    Notification::create("TPS change does not work on this device", NotificationIcon::Error)->show();
+                    break;
+                }
+            }
+        }
+        lastStep = true;
+        m_extraDelta = 0.0;
     }
 };
 
@@ -113,8 +188,13 @@ class $modify(PlayLayer) {
             lastRun = inputs;
         PlayLayer::resetLevel();
         int now = m_gameState.m_currentProgress;
-        if (mode == Mode::Record)
+        if (mode == Mode::Record) {
             std::erase_if(inputs, [now](Input const& i) { return i.frame >= now; });
+            closeHeld(now);
+        }
+        tickClock = 0.0;
+        flash = 0.f;
+        stepQueued = false;
         nextInput = 0;
         while (nextInput < inputs.size() && inputs[nextInput].frame < now) ++nextInput;
         current = now;
@@ -127,16 +207,46 @@ class $modify(PlayLayer) {
     }
 
     // bug: replay stayed on after leaving, and locked input in the next level
+    void postUpdate(float dt) {
+        PlayLayer::postUpdate(dt);
+        static bool drew = false;
+        if (!m_debugDrawNode) return;
+        if (hitboxes) {
+            bool was = m_isDebugDrawEnabled;
+            m_isDebugDrawEnabled = true;
+            this->updateDebugDraw();
+            m_isDebugDrawEnabled = was;
+            m_debugDrawNode->setVisible(true);
+            drew = true;
+        } else if (drew) {
+            m_debugDrawNode->clear();
+            m_debugDrawNode->setVisible(false);
+            drew = false;
+        }
+    }
+
+    // only refresh what is visible on the last tick of a frame
+    void updateVisibility(float dt) {
+        static float skipped = 0.f;
+        if (inStep && !lastStep) { skipped += dt; return; }
+        PlayLayer::updateVisibility(dt + skipped);
+        skipped = 0.f;
+    }
+
     void onQuit() {
+        autosave();
         if (mode == Mode::Record) stopRecording();
         mode = Mode::Off;
         seenLevel = nullptr;
         sessionAttempts = 0;
+        tps = 240;
+        stepper = false;
         PlayLayer::onQuit();
     }
 
     void levelComplete() {
         if (mode == Mode::Record) {
+            autosave();
             lastRun = inputs;
             if (autoSave && !inputs.empty()) save(clean(levelName));
             mode = Mode::Off;
@@ -147,11 +257,55 @@ class $modify(PlayLayer) {
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
         if (noclip && object != m_anticheatSpike) {
-            if (current - lastHitFrame > 12) ++noclipHits;
+            if (current - lastHitFrame > 12) {
+                ++noclipHits;
+                if (deathFlash) flash = .35f;
+            }
             lastHitFrame = current;
             return;
         }
         PlayLayer::destroyPlayer(player, object);
+    }
+};
+
+class StepButton : public CCLayer {
+    CCPoint m_center;
+
+    bool init() override {
+        if (!CCLayer::init()) return false;
+        auto win = CCDirector::get()->getWinSize();
+        m_center = {win.width - 40.f, 80.f};
+        auto dot = CCDrawNode::create();
+        dot->drawDot(m_center, 24.f, {.1f, .5f, .9f, .7f});
+        this->addChild(dot);
+        auto label = CCLabelBMFont::create("STEP", "bigFont.fnt");
+        label->setScale(.35f);
+        label->setPosition(m_center);
+        this->addChild(label);
+        this->setTouchEnabled(true);
+        return true;
+    }
+
+    void registerWithTouchDispatcher() override {
+        CCDirector::get()->getTouchDispatcher()->addTargetedDelegate(this, -600, true);
+    }
+
+    bool ccTouchBegan(CCTouch* touch, CCEvent*) override {
+        auto pl = PlayLayer::get();
+        if (!stepper || !pl || pl->m_isPaused || touch->getLocation().getDistance(m_center) > 28.f) return false;
+        stepQueued = true;
+        return true;
+    }
+
+public:
+    static StepButton* create() {
+        auto button = new StepButton;
+        if (button->init()) {
+            button->autorelease();
+            return button;
+        }
+        delete button;
+        return nullptr;
     }
 };
 
@@ -174,7 +328,7 @@ class $modify(CCScheduler) {
             hud->setPosition({CCDirector::get()->getWinSize().width / 2, 12.f});
             pl->addChild(hud, 1000);
         }
-        std::erase_if(presses, [](int f) { return f <= current - 240; });
+        std::erase_if(presses, [](int f) { return f <= current - tps; });
         std::string info;
         if (showHud && mode == Mode::Record) info = fmt::format("REC {}", inputs.size());
         if (showHud && mode == Mode::Replay) info = fmt::format("PLAY {}/{}", nextInput, inputs.size());
@@ -212,6 +366,25 @@ class $modify(CCScheduler) {
         }
         dot->clear();
         if (showClicks) dot->drawDot({0.f, 0.f}, held ? 11.f : 8.f, held ? ccColor4F{.3f, .95f, 1.f, .9f} : ccColor4F{1.f, 1.f, 1.f, .25f});
+
+        auto step = pl->getChildByID("step-button"_spr);
+        if (!step && stepper) {
+            if (auto made = StepButton::create()) {
+                made->setID("step-button"_spr);
+                pl->addChild(made, 1001);
+                step = made;
+            }
+        }
+        if (step) step->setVisible(stepper);
+
+        flash = std::max(0.f, flash - dt * 2.f);
+        auto red = static_cast<CCLayerColor*>(pl->getChildByID("hit-flash"_spr));
+        if (!red) {
+            red = CCLayerColor::create({255, 40, 60, 0});
+            red->setID("hit-flash"_spr);
+            pl->addChild(red, 999);
+        }
+        red->setOpacity(static_cast<GLubyte>(flash * 255));
     }
 };
 
@@ -250,12 +423,45 @@ static void toast(std::string const& text) {
     Notification::create(text, NotificationIcon::Info)->show();
 }
 
+static std::string serialize(std::vector<Input> const& run) {
+    std::string data;
+    if (macroTps != 240) data += fmt::format("tps {}\n", macroTps);
+    for (auto const& i : run)
+        data += fmt::format("{} {} {} {}\n", i.frame, i.button, int(i.p1), int(i.down));
+    return data;
+}
+static bool parse(std::string const& text, std::vector<Input>& out, int& rate) {
+    std::istringstream in(text);
+    rate = 240;
+    if ((in >> std::ws).peek() == 't') {
+        std::string tag;
+        if (!(in >> tag >> rate) || tag != "tps" || rate < 240 || rate > 960) return false;
+    }
+    Input i;
+    while (in >> i.frame >> i.button >> i.p1 >> i.down) {
+        if (i.frame < 0 || i.button < 1 || i.button > 3 || out.size() >= 200000) return false;
+        out.push_back(i);
+    }
+    return in.eof();
+}
+static void autosave() {
+    if (mode != Mode::Record || !hasPress(bestRun())) return;
+    auto name = clean(levelName) + "-autosave";
+    if (utils::file::writeString(macroPath(name), serialize(bestRun())).isOk()) remember(name);
+}
+static void changeTps(int by) {
+    if (mode == Mode::Record) return toast("Stop recording to change TPS");
+    if (tpsUnsupported) return toast("TPS change does not work on this device");
+    static int const rates[] = {240, 360, 480, 720, 960};
+    int i = 0;
+    while (i < 4 && rates[i] < tps) ++i;
+    tps = rates[std::clamp(i + by, 0, 4)];
+}
+
 static void save(std::string const& name) {
     auto const& run = bestRun();
     if (run.empty()) return toast("Nothing recorded yet");
-    std::string data;
-    for (auto const& i : run)
-        data += fmt::format("{} {} {} {}\n", i.frame, i.button, int(i.p1), int(i.down));
+    std::string data = serialize(run);
     std::string base = name, target = name;
     auto dash = base.find_last_of('-');
     if (dash != std::string::npos && dash + 1 < base.size() && base.find_first_not_of("0123456789", dash + 1) == std::string::npos)
@@ -279,16 +485,12 @@ static void load(std::string const& name) {
     auto text = utils::file::readString(macroPath(name));
     if (text.isErr()) return toast("No macro with that name");
     std::vector<Input> read;
-    std::istringstream in(text.unwrap());
-    Input i;
-    bool bad = false;
-    while (in >> i.frame >> i.button >> i.p1 >> i.down) {
-        bad = bad || i.frame < 0 || i.button < 1 || i.button > 3;
-        read.push_back(i);
-    }
-    if (bad || !in.eof()) return toast("Macro file is damaged");
+    int fileTps = 240;
+    if (!parse(text.unwrap(), read, fileTps)) return toast("Macro file is damaged");
     if (read.empty()) return toast("That macro is empty. Record it again");
     inputs = read;
+    macroTps = fileTps;
+    mode = Mode::Off;
     lastRun.clear();
     nextInput = 0;
     selected = name;
@@ -326,23 +528,16 @@ static std::string freeName(std::string const& base) {
 }
 static void copyMacro() {
     if (inputs.empty()) return toast("Load or record a macro first");
-    std::string data;
-    for (auto const& i : inputs)
-        data += fmt::format("{} {} {} {}\n", i.frame, i.button, int(i.p1), int(i.down));
+    std::string data = serialize(inputs);
     if (utils::clipboard::write(data)) toast("Macro copied");
     else toast("Copy failed");
 }
 static void pasteMacro() {
     if (mode != Mode::Off) return toast("Stop record or replay first");
-    std::istringstream in(utils::clipboard::read());
     std::vector<Input> got;
-    Input i;
-    while (in >> i.frame >> i.button >> i.p1 >> i.down) {
-        if (i.frame < 0 || i.button < 1 || i.button > 3 || (!got.empty() && i.frame < got.back().frame) || got.size() >= 200000)
-            return toast("Clipboard is not a Nico macro");
-        got.push_back(i);
-    }
-    if (got.empty() || !in.eof()) return toast("Clipboard is not a Nico macro");
+    int fileTps = 240;
+    if (!parse(utils::clipboard::read(), got, fileTps) || got.empty()) return toast("Clipboard is not a Nico macro");
+    macroTps = fileTps;
     inputs = got;
     lastRun.clear();
     nextInput = 0;
@@ -376,7 +571,7 @@ static std::pair<char const*, bool*> const flags[] = {
     {"auto-save", &autoSave}, {"animate", &animateArt}, {"hud", &showHud}, {"tps", &showTPS},
     {"fps", &showFPS}, {"percent", &showPercent}, {"cps", &showCPS}, {"attempts", &showAttempts},
     {"hits", &showHits}, {"clicks", &showClicks}, {"auto-load", &autoLoad}, {"sidebar", &specialSidebar},
-    {"perf", &performance}, {"custom-theme", &customTheme}};
+    {"perf", &performance}, {"custom-theme", &customTheme}, {"death-flash", &deathFlash}};
 static void saveSettings() {
     for (auto const& [key, value] : flags) Mod::get()->setSavedValue<bool>(key, *value);
     Mod::get()->setSavedValue<int>("click-period", clickPeriod);
@@ -474,6 +669,17 @@ class NicoPopup : public Popup {
     int m_wallShown = -1;
     CCLabelBMFont* m_info = nullptr;
     Btn m_wallBtn{}, m_alphaBtn{}, m_star{};
+    Btn m_tps{}, m_toolsBtn{}, m_macroTab{}, m_editTab{};
+    int m_toolPage = 0;
+
+    // wait until the tap is finished, then close and restart from 0%
+    void restartLevel() {
+        Loader::get()->queueInMainThread([self = Ref<NicoPopup>(this)] {
+            self->onClose(nullptr);
+            if (auto scene = CCDirector::get()->getRunningScene())
+                if (auto pause = scene->getChildByType<PauseLayer>(0)) pause->onRestartFull(nullptr);
+        });
+    }
     TextInput* m_search = nullptr;
     TextInput* m_color = nullptr;
     CCLabelBMFont* m_perf = nullptr;
@@ -592,7 +798,14 @@ class NicoPopup : public Popup {
 
     void refresh() {
         for(auto const& b : m_controls) paint(b,false);
-        for (auto const& [node, page] : m_paged) node->setVisible(page == tab || (page == 5 && tab == 0 && m_replayTools) || (page == 6 && tab == 0) || (page == 7 && tab == 1 && m_visionUnlocked));
+        bool tools = tab == 0 && m_replayTools;
+        for (auto const& [node, page] : m_paged) node->setVisible(
+            (page == tab && !(tools && page == 0)) || (tools && (page == 5 || page == 8 + m_toolPage)) || (page == 7 && tab == 1 && m_visionUnlocked));
+        m_name->setVisible(tab == 0 && (!m_replayTools || m_toolPage == 0));
+        set(m_tps, fmt::format("TPS: {}", tps), tps != 240);
+        set(m_toolsBtn, "Tools", true);
+        set(m_macroTab, "Macro", m_toolPage == 0);
+        set(m_editTab, "Inputs", m_toolPage == 1);
         char const* titles[] = {"Replay", "Assist", "Setup", "Visuals", "special:3"};
         set(m_selector, titles[tab], false);
         m_selector.item->setVisible(false);
@@ -655,7 +868,6 @@ class NicoPopup : public Popup {
             m_rows[i].item->setVisible(has && tab == 0 && !m_selecting && !m_replayTools);
             if (has) set(m_rows[i], isStarred(m_names[n]) ? "* " + m_names[n] : m_names[n], m_names[n] == picked);
         }
-        if (tab == 0 && m_replayTools) { for (auto const& [node, page] : m_paged) if (page == 0) node->setVisible(false); }
     }
 
     bool init() {
@@ -689,46 +901,58 @@ class NicoPopup : public Popup {
         }
         button("Prev", -170.f, -100.f, 56.f, [this] { if (m_page) --m_page; });
         button("Next", -110.f, -100.f, 56.f, [this] { ++m_page; });
-        button("Auto name", -15.f, -41.f, 78.f, [this] { m_name->setString(freeName(clean(levelName))); });
-        button("Paste name", 68.f, -41.f, 78.f, [this] {
-            auto text = utils::clipboard::read();
-            if (text.empty()) return toast("Clipboard is empty");
-            m_name->setString(clean(text.substr(0, 40)));
-        });
-        button("Type name", 151.f, -41.f, 78.f, [this] { m_name->focus(); });
-        m_info = text("", 20.f, -104.f);
         m_name = TextInput::create(235.f, "Macro name", "chatFont.fnt");
         m_name->setString(clean(levelName));
         m_mainLayer->addChildAtPosition(m_name, Anchor::Center, {68.f, 55.f});
-        m_paged.push_back({m_name, 0});
-        m_record = button("Record", -15.f, 20.f, 78.f, [this] { if (mode == Mode::Record) { stopRecording(); } else { inputs.clear(); lastRun.clear(); nextInput = 0; m_name->setString(clean(levelName)); mode = Mode::Record; } });
-        m_replay = button("Replay", 68.f, 20.f, 78.f, [] { if (mode == Mode::Record) stopRecording(); if (mode == Mode::Replay) { mode = Mode::Off; return; } if (inputs.empty()) return toast("Load or record a macro first"); nextInput = 0; mode = Mode::Replay; if (auto pl = PlayLayer::get()) pl->m_isTestMode = true; toast("Restart the level to replay from the start"); });
-        button("Continue", 151.f, 20.f, 78.f, [] {
-            std::erase_if(inputs, [](Input const& i) { return i.frame >= current; });
+        m_record = button("Record", 8.f, 22.f, 112.f, [this] {
+            if (mode == Mode::Record) { stopRecording(); return; }
+            inputs.clear(); lastRun.clear(); nextInput = 0;
+            macroTps = tps;
+            m_name->setString(clean(levelName));
             mode = Mode::Record;
+            this->restartLevel();
         });
-        button("Save", -15.f, -10.f, 78.f, [this] {
+        button("Save", 128.f, 22.f, 112.f, [this] {
             save(clean(m_name->getString()));
             if (!selected.empty()) m_name->setString(selected);
         });
-        button("Load", 68.f, -10.f, 78.f, [this] { load(clean(m_name->getString())); });
-        button("Clear", 151.f, -10.f, 78.f, [this] {
-            if (m_armed != "#clear") {
-                m_armed = "#clear";
-                return toast("Tap Clear again to confirm");
-            }
-            m_armed.clear();
-            cleared = bestRun();
-            inputs.clear();
-            lastRun.clear();
+        m_replay = button("Replay", 8.f, -9.f, 112.f, [this] {
+            if (mode == Mode::Record) stopRecording();
+            if (mode == Mode::Replay) { mode = Mode::Off; return; }
+            if (inputs.empty()) return toast("Load or record a macro first");
+            tps = macroTps;
             nextInput = 0;
+            mode = Mode::Replay;
+            if (auto pl = PlayLayer::get()) pl->m_isTestMode = true;
+            this->restartLevel();
         });
-        button("Rename", -15.f, -72.f, 78.f, [this] { renameMacro(clean(m_name->getString())); });
-        m_star = button("Star", 151.f, -72.f, 78.f, [] {
+        button("Load", 128.f, -9.f, 112.f, [this] { load(clean(m_name->getString())); });
+        button("-", -32.f, -41.f, 32.f, [] { changeTps(-1); });
+        m_tps = button("", 68.f, -41.f, 160.f, [] { if (mode != Mode::Record) tps = 240; });
+        button("+", 168.f, -41.f, 32.f, [] { changeTps(1); });
+        m_info = text("", 68.f, -69.f);
+        m_toolsBtn = button("Tools", 68.f, -100.f, 232.f, [this] { m_replayTools = true; });
+        picture(m_toolsBtn.item->getNormalImage(), "nb-tools.png"_spr, 15.f, {82.f, 12.5f});
+
+        m_building = 5;
+        button("Back", -125.f, -102.f, 90.f, [this] { m_replayTools = false; });
+        m_macroTab = button("Macro", -15.f, -102.f, 115.f, [this] { m_toolPage = 0; });
+        m_editTab = button("Inputs", 110.f, -102.f, 115.f, [this] { m_toolPage = 1; });
+
+        m_building = 8;
+        button("Auto name", -105.f, 22.f, 100.f, [this] { m_name->setString(freeName(clean(levelName))); });
+        button("Paste name", 0.f, 22.f, 100.f, [this] {
+            auto value = utils::clipboard::read();
+            if (value.empty()) return toast("Clipboard is empty");
+            m_name->setString(clean(value.substr(0, 40)));
+        });
+        button("Type name", 105.f, 22.f, 100.f, [this] { m_name->focus(); });
+        button("Rename", -105.f, -8.f, 100.f, [this] { renameMacro(clean(m_name->getString())); });
+        m_star = button("Star", 0.f, -8.f, 100.f, [] {
             if (selected.empty()) return toast("Tap a macro in the list first");
             Mod::get()->setSavedValue<bool>("star-" + selected, !isStarred(selected));
         });
-        button("Delete", 68.f, -72.f, 78.f, [this] {
+        button("Delete", 105.f, -8.f, 100.f, [this] {
             if (selected.empty()) return toast("Tap a macro in the list first");
             if (m_armed != selected) {
                 m_armed = selected;
@@ -739,34 +963,62 @@ class NicoPopup : public Popup {
             selected.clear();
             m_armed.clear();
         });
+        button("Copy macro", -105.f, -38.f, 100.f, [] { copyMacro(); });
+        button("Paste macro", 0.f, -38.f, 100.f, [] { pasteMacro(); });
+        button("Duplicate", 105.f, -38.f, 100.f, [] { if (mode == Mode::Off) save(clean(levelName) + "-copy"); });
+        button("Resume rec", -105.f, -68.f, 100.f, [] {
+            std::erase_if(inputs, [](Input const& i) { return i.frame >= current; });
+            closeHeld(current);
+            tps = macroTps;
+            mode = Mode::Record;
+            toast("Recording from here");
+        });
+        button("Save backup", 0.f, -68.f, 100.f, [] { if (mode == Mode::Off) save(clean(levelName) + "-backup"); });
+        button("Clear", 105.f, -68.f, 100.f, [this] {
+            if (m_armed != "#clear") {
+                m_armed = "#clear";
+                return toast("Tap Clear again to confirm");
+            }
+            m_armed.clear();
+            cleared = bestRun();
+            inputs.clear();
+            lastRun.clear();
+            nextInput = 0;
+        });
 
-        m_building = -1;
-        auto tools = button("Tools", 151.f, -104.f, 78.f, [this]{ m_replayTools = !m_replayTools; });
-        m_paged.push_back({tools.item, 6});
-        m_building = 5;
+        m_building = 9;
         m_editInfo = text("Input editor", 0.f, 53.f);
-        button("Previous input", -105.f, 24.f, 100.f, [this]{ if(m_editIndex) --m_editIndex; });
-        button("Next input", 0.f, 24.f, 100.f, [this]{ if(m_editIndex+1<inputs.size()) ++m_editIndex; });
-        button("Delete input", 105.f, 24.f, 100.f, [this]{ if(mode==Mode::Off && m_editIndex<inputs.size()) { cleared = inputs; inputs.erase(inputs.begin() + m_editIndex); lastRun.clear(); } });
-        button("Frame -1", -105.f, -5.f, 100.f, [this]{ if(mode==Mode::Off && m_editIndex<inputs.size() && inputs[m_editIndex].frame>0 && (!m_editIndex || inputs[m_editIndex].frame>inputs[m_editIndex-1].frame)) --inputs[m_editIndex].frame; });
-        button("Frame +1", 0.f, -5.f, 100.f, [this]{ if(mode==Mode::Off && m_editIndex<inputs.size() && (m_editIndex+1==inputs.size() || inputs[m_editIndex].frame<inputs[m_editIndex+1].frame)) ++inputs[m_editIndex].frame; });
-        button("Undo", 105.f, -5.f, 100.f, []{ if(mode==Mode::Off && !cleared.empty()) { inputs.swap(cleared); lastRun.clear(); nextInput = 0; } });
-        button("Copy macro", -105.f, -34.f, 100.f, []{ copyMacro(); });
-        button("Paste macro", 0.f, -34.f, 100.f, []{ pasteMacro(); });
-        button("Save backup", 105.f, -34.f, 100.f, []{ if(mode==Mode::Off) save(clean(levelName)+"-backup"); });
-        button("First input", -105.f, -63.f, 100.f, [this]{ m_editIndex = 0; });
-        button("Last input", 0.f, -63.f, 100.f, [this]{ if(!inputs.empty()) m_editIndex = inputs.size() - 1; });
-        button("Duplicate", 105.f, -63.f, 100.f, []{ if(mode==Mode::Off) save(clean(levelName)+"-copy"); });
-        button("Back to replay", 0.f, -100.f, 140.f, [this]{ m_replayTools=false; });
+        button("First", -117.f, 22.f, 74.f, [this] { m_editIndex = 0; });
+        button("Previous", -39.f, 22.f, 74.f, [this] { if (m_editIndex) --m_editIndex; });
+        button("Next", 39.f, 22.f, 74.f, [this] { if (m_editIndex + 1 < inputs.size()) ++m_editIndex; });
+        button("Last", 117.f, 22.f, 74.f, [this] { if (!inputs.empty()) m_editIndex = inputs.size() - 1; });
+        button("Frame -1", -105.f, -8.f, 100.f, [this] { shiftInput(m_editIndex, -1); });
+        button("Frame +1", 0.f, -8.f, 100.f, [this] { shiftInput(m_editIndex, 1); });
+        button("Delete input", 105.f, -8.f, 100.f, [this] {
+            if (mode == Mode::Off && m_editIndex < inputs.size()) {
+                cleared = inputs;
+                inputs.erase(inputs.begin() + m_editIndex);
+                lastRun.clear();
+            }
+        });
+        button("Frame -10", -105.f, -38.f, 100.f, [this] { shiftInput(m_editIndex, -10); });
+        button("Frame +10", 0.f, -38.f, 100.f, [this] { shiftInput(m_editIndex, 10); });
+        button("Undo", 105.f, -38.f, 100.f, [] {
+            if (mode == Mode::Off && !cleared.empty()) { inputs.swap(cleared); lastRun.clear(); nextInput = 0; }
+        });
         m_building = 1;
-        toggle("Safe Noclip", 0.f, 45.f, 300.f, &noclip);
-        toggle("Auto Clicker", 0.f, 12.f, 300.f, &autoclick);
-        m_speed = button("", 0.f, -21.f, 300.f, [] {
+        toggle("Safe Noclip", -77.f, 53.f, 150.f, &noclip);
+        toggle("Auto Clicker", 77.f, 53.f, 150.f, &autoclick);
+        toggle("Hitboxes", -77.f, 23.f, 150.f, &hitboxes);
+        toggle("Frame step", 77.f, 23.f, 150.f, &stepper);
+        toggle("2P clicks", -77.f, -7.f, 150.f, &dualClick);
+        toggle("Hit flash", 77.f, -7.f, 150.f, &deathFlash);
+        m_speed = button("", 0.f, -37.f, 300.f, [] {
             speed = speed == 1.f ? .75f : speed == .75f ? .5f : speed == .5f ? .25f : speed == .25f ? 2.f : 1.f;
         });
-        m_clickRate = button("", 0.f, -54.f, 300.f, [] { clickPeriod = clickPeriod == 20 ? 10 : clickPeriod == 10 ? 40 : 20; });
+        m_clickRate = button("", 0.f, -67.f, 300.f, [] { clickPeriod = clickPeriod == 20 ? 10 : clickPeriod == 10 ? 40 : 20; });
         m_building = 7;
-        button("Vision Bot (preview)", 0.f, -87.f, 300.f, [] {
+        button("Vision Bot (preview)", 0.f, -97.f, 300.f, [] {
             toast("Vision solver is not implemented yet");
         });
 
@@ -800,6 +1052,8 @@ class NicoPopup : public Popup {
             noclip = autoclick = autoSave = autoLoad = customTheme = false;
             showTPS = showFPS = showPercent = showCPS = showAttempts = showHits = showClicks = false;
             showHud = animateArt = true; clickPeriod = 20;
+            hitboxes = stepper = dualClick = deathFlash = false;
+            if (mode != Mode::Record) tps = 240;
             toast("Settings reset");
         });
 
@@ -872,7 +1126,7 @@ public:
         if (m_info) {
             auto const& run = bestRun();
             int clicks = static_cast<int>(std::count_if(run.begin(), run.end(), [](Input const& i) { return i.down; }));
-            m_info->setString(fmt::format("{} clicks | {}", clicks, duration(run.empty() ? 0 : run.back().frame)).c_str());
+            m_info->setString(fmt::format("{} clicks | {} | {} TPS", clicks, duration(run.empty() ? 0 : run.back().frame), macroTps).c_str());
         }
         size_t match=0;
         for (auto const& [node, name] : m_features) {
@@ -916,18 +1170,14 @@ class DragButton : public CCLayer {
         m_icon = CCNode::create();
         auto color = accent();
         float alpha = buttonAlpha();
-        auto circle = CCDrawNode::create();
-        circle->drawDot({0.f, 0.f}, m_radius, {color.r/255.f,color.g/255.f,color.b/255.f,alpha});
-        circle->drawDot({0.f, 0.f}, m_radius - 2.f, {.04f,.06f,.10f,alpha});
-        m_icon->addChild(circle);
-        if (auto face = CCSprite::create("nb-mascot.png"_spr)) {
-            face->setScale(m_radius * 1.6f / face->getContentSize().width);
+        if (auto face = CCSprite::create("nb-button.png"_spr)) {
+            face->setScale(m_radius * 2.f / face->getContentSize().width);
             face->setOpacity(static_cast<GLubyte>(alpha * 255));
             m_icon->addChild(face);
         } else {
-            auto letter = CCLabelBMFont::create("N", "bigFont.fnt");
-            letter->setScale(m_radius / 25.f);
-            m_icon->addChild(letter);
+            auto circle = CCDrawNode::create();
+            circle->drawDot({0.f, 0.f}, m_radius, {color.r/255.f, color.g/255.f, color.b/255.f, alpha});
+            m_icon->addChild(circle);
         }
         auto win = CCDirector::get()->getWinSize();
         auto x = static_cast<float>(Mod::get()->getSavedValue<double>("button-x", -1.0));
@@ -985,6 +1235,7 @@ public:
 class $modify(PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
+        autosave();
         this->addChild(DragButton::create(), 20);
     }
 };
