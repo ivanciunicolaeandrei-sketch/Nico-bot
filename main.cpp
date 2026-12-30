@@ -24,7 +24,7 @@ static bool assisted() {
 
 class $modify(GJBaseGameLayer) {
     void handleButton(bool down, int button, bool p1) {
-        bool playing = PlayLayer::get() == this;
+        bool playing = static_cast<GJBaseGameLayer*>(PlayLayer::get()) == static_cast<GJBaseGameLayer*>(this);
         if (playing && mode == Mode::Replay && !injecting) return;
         GJBaseGameLayer::handleButton(down, button, p1);
         if (playing && mode == Mode::Record && !injecting) {
