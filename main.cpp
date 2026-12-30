@@ -669,7 +669,7 @@ class NicoPopup : public Popup {
     int m_wallShown = -1;
     CCLabelBMFont* m_info = nullptr;
     Btn m_wallBtn{}, m_alphaBtn{}, m_star{};
-    Btn m_tps{}, m_toolsBtn{}, m_macroTab{}, m_editTab{};
+    Btn m_tps{}, m_toolsBtn{}, m_macroTab{}, m_editTab{}, m_utilTab{};
     int m_toolPage = 0;
 
     // wait until the tap is finished, then close and restart from 0%
@@ -805,7 +805,8 @@ class NicoPopup : public Popup {
         set(m_tps, fmt::format("TPS: {}", tps), tps != 240);
         set(m_toolsBtn, "Macro Tools / Repair", true);
         set(m_macroTab, "Macro", m_toolPage == 0);
-        set(m_editTab, m_toolPage == 2 ? "Utilities" : "Inputs", m_toolPage != 0);
+        set(m_editTab, "Inputs", m_toolPage == 1);
+        set(m_utilTab, "Utilities", m_toolPage == 2);
         char const* titles[] = {"Replay", "Assist", "Setup", "Visuals", "special:3"};
         set(m_selector, titles[tab], false);
         m_selector.item->setVisible(false);
@@ -936,9 +937,10 @@ class NicoPopup : public Popup {
         picture(m_toolsBtn.item->getNormalImage(), "nb-tools.png"_spr, 15.f, {82.f, 12.5f});
 
         m_building = 5;
-        button("Back", -125.f, -102.f, 90.f, [this] { m_replayTools = false; });
-        m_macroTab = button("Macro", -15.f, -102.f, 115.f, [this] { m_toolPage = 0; });
-        m_editTab = button("Inputs", 110.f, -102.f, 115.f, [this] { m_toolPage = m_toolPage == 1 ? 2 : 1; });
+        button("Back", -150.f, -102.f, 94.f, [this] { m_replayTools = false; });
+        m_macroTab = button("Macro", -50.f, -102.f, 94.f, [this] { m_toolPage = 0; });
+        m_editTab = button("Inputs", 50.f, -102.f, 94.f, [this] { m_toolPage = 1; });
+        m_utilTab = button("Utilities", 150.f, -102.f, 94.f, [this] { m_toolPage = 2; });
 
         m_building = 8;
         button("Auto name", -105.f, 22.f, 100.f, [this] { m_name->setString(freeName(clean(levelName))); });
@@ -1213,7 +1215,8 @@ public:
 
 class DragButton : public CCLayer {
     CCNode* m_icon = nullptr;
-    CCPoint m_start, m_grab;
+    CCPoint m_start, m_grab, m_target;
+    bool m_dragging = false;
     bool m_moved = false;
     float m_radius = 22.f;
 
@@ -1241,6 +1244,8 @@ class DragButton : public CCLayer {
             y = win.height - m_radius - 12.f;
         }
         m_icon->setPosition({x, y});
+        m_target = m_icon->getPosition();
+        this->scheduleUpdate();
         this->addChild(m_icon);
         this->setTouchEnabled(true);
         return true;
@@ -1254,6 +1259,8 @@ class DragButton : public CCLayer {
         m_start = touch->getLocation();
         if (menuOpen || m_start.getDistance(m_icon->getPosition()) > m_radius + 4.f) return false;
         m_grab = m_icon->getPosition() - m_start;
+        m_target = m_icon->getPosition();
+        m_dragging = true;
         m_moved = false;
         return true;
     }
@@ -1264,14 +1271,26 @@ class DragButton : public CCLayer {
         if (!m_moved) return;
         auto win = CCDirector::get()->getWinSize();
         auto next = point + m_grab;
-        m_icon->setPosition({std::clamp(next.x, m_radius, win.width - m_radius),
-                             std::clamp(next.y, m_radius, win.height - m_radius)});
+        m_target = CCPoint{std::clamp(next.x, m_radius, win.width - m_radius),
+                             std::clamp(next.y, m_radius, win.height - m_radius)};
+    }
+
+    void update(float dt) override {
+        auto pos = m_icon->getPosition();
+        float blend = 1.f - std::exp(-10.f * std::clamp(dt, 0.f, .1f));
+        m_icon->setPosition(pos + (m_target - pos) * blend);
+    }
+
+    void ccTouchCancelled(CCTouch*, CCEvent*) override {
+        m_dragging = false;
+        m_target = m_icon->getPosition();
     }
 
     void ccTouchEnded(CCTouch*, CCEvent*) override {
+        m_dragging = false;
         if (!m_moved) { if (auto popup = NicoPopup::create()) popup->show(); return; }
-        Mod::get()->setSavedValue<double>("button-x", m_icon->getPositionX());
-        Mod::get()->setSavedValue<double>("button-y", m_icon->getPositionY());
+        Mod::get()->setSavedValue<double>("button-x", m_target.x);
+        Mod::get()->setSavedValue<double>("button-y", m_target.y);
     }
 
 public:
