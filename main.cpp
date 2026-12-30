@@ -1,3 +1,5 @@
+#include <cstring>
+#include <cstdint>
 #include <Geode/Geode.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
@@ -505,7 +507,68 @@ struct GdrReader {
         return result;
     }
 };
+// GDR2 v2: length-prefixed strings, big-endian floating metadata,
+ // LEB128 integers and separate delta streams for each player.
+static bool parseGdr2(std::string const& data, std::vector<Input>& out, int& rate) {
+    if (data.size() < 4 || data.compare(0, 3, "GDR") != 0) return false;
+    size_t pos = 3;
+    bool ok = true;
+    auto var = [&]() -> uint64_t {
+        uint64_t v = 0;
+        for (unsigned shift = 0; shift <= 63; shift += 7) {
+            if (pos >= data.size()) { ok = false; return 0; }
+            unsigned b = static_cast<unsigned char>(data[pos++]);
+            if (shift == 63 && b > 1) { ok = false; return 0; }
+            v |= uint64_t(b & 127) << shift;
+            if (!(b & 128)) return v;
+        }
+        ok = false; return 0;
+    };
+    auto skip = [&](uint64_t n) {
+        if (n > data.size() - pos) { ok = false; return; }
+        pos += static_cast<size_t>(n);
+    };
+    auto str = [&]() { auto n = var(); skip(n); return n; };
+    if (var() != 2) return false;
+    bool ext = str() != 0;
+    str(); str(); skip(4); var();
+    uint64_t bits = 0;
+    for (int i = 0; i < 8; ++i) {
+        if (pos >= data.size()) return false;
+        bits = (bits << 8) | static_cast<unsigned char>(data[pos++]);
+    }
+    double hz;
+    std::memcpy(&hz, &bits, sizeof(hz));
+    if (!std::isfinite(hz) || hz < 240 || hz > 960 || std::floor(hz) != hz) return false;
+    var(); var(); auto ldm = var(); auto platform = var();
+    if (ldm > 1 || platform > 1) return false;
+    str(); var(); var(); str(); skip(var());
+    auto deaths = var();
+    if (!ok || deaths > 200000) return false;
+    for (uint64_t i = 0; i < deaths && ok; ++i) var();
+    auto count = var(), p1 = var();
+    if (!ok || !count || count > 200000 || p1 > count) return false;
+    std::vector<Input> decoded;
+    decoded.reserve(static_cast<size_t>(count));
+    uint64_t frame = 0;
+    for (uint64_t i = 0; i < count; ++i) {
+        if (i == p1) frame = 0;
+        auto packed = var();
+        auto delta = packed >> (platform ? 3 : 1);
+        int button = platform ? int((packed >> 1) & 3) : 1;
+        if (delta > 2147483647ULL - frame || button == 0) return false;
+        frame += delta;
+        if (ext) skip(var());
+        if (!ok) return false;
+        decoded.push_back({int(frame), button, i < p1, bool(packed & 1)});
+    }
+    if (pos != data.size()) return false;
+    std::stable_sort(decoded.begin(), decoded.end(), [](auto const& a, auto const& b) { return a.frame < b.frame; });
+    out = std::move(decoded); rate = int(hz); return true;
+}
+
 static bool parseGdr(std::string const& data, std::vector<Input>& out, int& rate) {
+    if (data.compare(0, 3, "GDR") == 0) return parseGdr2(data, out, rate);
     GdrReader reader{data};
     auto root = reader.read();
     if (!reader.ok || reader.pos != data.size()) return false;
