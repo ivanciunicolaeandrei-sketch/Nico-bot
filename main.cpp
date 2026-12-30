@@ -200,76 +200,125 @@ static void renameMacro(std::string const& to) {
     toast("Renamed to " + to);
 }
 
+static bool menuOpen = false;
+static int tab = 0;
+
+static ccColor3B accent() {
+    static ccColor3B const colors[] = {{0, 175, 230}, {40, 120, 255}, {145, 90, 255}, {30, 180, 125}};
+    return colors[Mod::get()->getSavedValue<int>("theme", 0) % 4];
+}
+
+static CCScale9Sprite* box(float w, float h, ccColor3B color) {
+    auto bg = CCScale9Sprite::create("square02b_001.png", {0, 0, 80, 80});
+    bg->setContentSize({w * 4.f, h * 4.f});
+    bg->setScale(.25f);
+    bg->setColor(color);
+    bg->setPosition({w / 2, h / 2});
+    return bg;
+}
+
 class NicoPopup : public Popup {
     struct Btn { CCScale9Sprite* bg; CCLabelBMFont* label; CCMenuItemSpriteExtra* item; };
+    struct Switch { CCScale9Sprite* track; CCDrawNode* knob; bool* value; };
     TextInput* m_name = nullptr;
     CCLabelBMFont* m_stats = nullptr;
-    Btn m_record{}, m_replay{}, m_noclip{}, m_click{}, m_speed{};
+    Btn m_record{}, m_replay{}, m_speed{}, m_theme{}, m_size{};
+    std::array<Btn, 3> m_tabs{};
     std::array<Btn, 5> m_rows{};
+    std::vector<Switch> m_switches;
+    std::vector<std::pair<CCNode*, int>> m_paged;
     std::vector<std::string> m_names;
     size_t m_page = 0;
     std::string m_armed;
+    int m_building = -1;
 
     template <class F>
     Btn button(char const* text, float x, float y, float w, F action) {
         auto node = CCNode::create();
-        node->setContentSize({w, 26.f});
-        auto bg = CCScale9Sprite::create("square02b_001.png", {0, 0, 80, 80});
-        bg->setContentSize({w * 4.f, 104.f});
-        bg->setScale(.25f);
-        bg->setColor({24, 52, 100});
-        bg->setPosition({w / 2, 13.f});
+        node->setContentSize({w, 25.f});
+        auto bg = box(w, 25.f, {20, 44, 84});
         node->addChild(bg);
         auto label = CCLabelBMFont::create(text, "bigFont.fnt");
         label->setPosition({w / 2, 13.f});
-        label->limitLabelWidth(w - 10.f, .45f, .1f);
+        label->limitLabelWidth(w - 10.f, .42f, .1f);
         node->addChild(label);
         auto item = CCMenuItemExt::createSpriteExtra(node, [this, action](auto) {
             action();
             this->refresh();
         });
         m_buttonMenu->addChildAtPosition(item, Anchor::Center, {x, y});
+        if (m_building >= 0) m_paged.push_back({item, m_building});
         return {bg, label, item};
+    }
+
+    void toggle(char const* text, float y, bool* value) {
+        auto b = button(text, 0.f, y, 300.f, [value] { *value = !*value; });
+        b.label->setAnchorPoint({0.f, .5f});
+        b.label->setPosition({14.f, 13.f});
+        auto node = b.item->getNormalImage();
+        auto track = box(38.f, 17.f, {70, 80, 105});
+        track->setPosition({270.f, 12.5f});
+        node->addChild(track);
+        auto knob = CCDrawNode::create();
+        knob->drawDot({0.f, 0.f}, 7.f, {1.f, 1.f, 1.f, 1.f});
+        node->addChild(knob);
+        m_switches.push_back({track, knob, value});
     }
 
     void set(Btn const& b, std::string const& text, bool on) {
         b.label->setString(text.c_str());
-        b.label->limitLabelWidth(b.item->getContentSize().width - 10.f, .45f, .1f);
-        b.bg->setColor(on ? ccColor3B{30, 120, 255} : ccColor3B{24, 52, 100});
+        b.label->limitLabelWidth(b.item->getContentSize().width - 10.f, .42f, .1f);
+        b.bg->setColor(on ? accent() : ccColor3B{20, 44, 84});
+    }
+
+    CCLabelBMFont* text(char const* value, float x, float y) {
+        auto label = CCLabelBMFont::create(value, "bigFont.fnt");
+        label->setScale(.38f);
+        label->setColor(accent());
+        m_mainLayer->addChildAtPosition(label, Anchor::Center, {x, y});
+        if (m_building >= 0) m_paged.push_back({label, m_building});
+        return label;
     }
 
     void refresh() {
+        for (auto const& [node, page] : m_paged) node->setVisible(page == tab);
+        char const* titles[] = {"Record", "Assist", "Settings"};
+        for (int i = 0; i < 3; ++i) set(m_tabs[i], titles[i], tab == i);
         set(m_record, "Record", mode == Mode::Record);
         set(m_replay, "Replay", mode == Mode::Replay);
-        set(m_noclip, noclip ? "Noclip: ON" : "Noclip: OFF", noclip);
-        set(m_click, autoclick ? "Clicker: ON" : "Clicker: OFF", autoclick);
         set(m_speed, fmt::format("Speed: {}x", speed), speed != 1.f);
+        char const* themes[] = {"Cyan", "Blue", "Purple", "Green"};
+        set(m_theme, fmt::format("Theme: {}", themes[Mod::get()->getSavedValue<int>("theme", 0) % 4]), false);
+        char const* sizes[] = {"Small", "Medium", "Large"};
+        set(m_size, fmt::format("Button size: {}", sizes[Mod::get()->getSavedValue<int>("button-size", 1) % 3]), false);
+        for (auto const& sw : m_switches) {
+            sw.track->setColor(*sw.value ? accent() : ccColor3B{70, 80, 105});
+            sw.knob->setPosition({*sw.value ? 280.f : 260.f, 12.5f});
+        }
         m_names = readNames();
         if (m_page * 5 >= m_names.size()) m_page = 0;
         std::string picked = clean(m_name->getString());
         for (size_t i = 0; i < 5; ++i) {
             size_t n = m_page * 5 + i;
             bool has = n < m_names.size();
-            m_rows[i].item->setVisible(has);
+            m_rows[i].item->setVisible(has && tab == 0);
             if (has) set(m_rows[i], m_names[n], m_names[n] == picked);
         }
         m_stats->setString(fmt::format("Inputs: {}   Frame: {}", inputs.size(), current).c_str());
     }
 
-    void addText(CCLabelBMFont* label, float x, float y, float scale) {
-        label->setScale(scale);
-        label->setColor({130, 200, 255});
-        m_mainLayer->addChildAtPosition(label, Anchor::Center, {x, y});
-    }
-
     bool init() {
         if (!Popup::init(430.f, 270.f, "square02b_001.png", {0, 0, 80, 80})) return false;
-        m_bgSprite->setColor({8, 18, 42});
-        this->setTitle("Nico Bot");
+        menuOpen = true;
+        m_bgSprite->setColor({7, 15, 36});
+        text("NICO BOT", 0.f, 117.f)->setScale(.6f);
+        for (int i = 0; i < 3; ++i)
+            m_tabs[i] = button("", -105.f + 105.f * i, 90.f, 100.f, [i] { tab = i; });
 
-        addText(CCLabelBMFont::create("My macros", "bigFont.fnt"), -140.f, 82.f, .4f);
+        m_building = 0;
+        text("My macros", -140.f, 62.f);
         for (size_t i = 0; i < 5; ++i) {
-            m_rows[i] = button("-", -140.f, 54.f - 29.f * i, 120.f, [this, i] {
+            m_rows[i] = button("-", -140.f, 39.f - 27.f * i, 120.f, [this, i] {
                 size_t n = m_page * 5 + i;
                 if (n >= m_names.size()) return;
                 m_name->setString(m_names[n]);
@@ -277,26 +326,27 @@ class NicoPopup : public Popup {
             });
         }
         button("More", -140.f, -100.f, 70.f, [this] { ++m_page; });
-
         m_name = TextInput::create(185.f, "Macro name");
         if (!selected.empty()) m_name->setString(selected);
-        m_mainLayer->addChildAtPosition(m_name, Anchor::Center, {40.f, 75.f});
-        button("Type", 170.f, 75.f, 52.f, [this] { m_name->focus(); });
-
-        m_record = button("Record", -15.f, 38.f, 78.f, [] {
-            mode = mode == Mode::Record ? Mode::Off : Mode::Record;
-        });
-        m_replay = button("Replay", 68.f, 38.f, 78.f, [] {
-            mode = mode == Mode::Replay ? Mode::Off : Mode::Replay;
-        });
-        button("Continue", 151.f, 38.f, 78.f, [] {
+        m_mainLayer->addChildAtPosition(m_name, Anchor::Center, {40.f, 55.f});
+        m_paged.push_back({m_name, 0});
+        button("Type", 170.f, 55.f, 52.f, [this] { m_name->focus(); });
+        m_record = button("Record", -15.f, 20.f, 78.f, [] { mode = mode == Mode::Record ? Mode::Off : Mode::Record; });
+        m_replay = button("Replay", 68.f, 20.f, 78.f, [] { mode = mode == Mode::Replay ? Mode::Off : Mode::Replay; });
+        button("Continue", 151.f, 20.f, 78.f, [] {
             std::erase_if(inputs, [](Input const& i) { return i.frame >= current; });
             mode = Mode::Record;
         });
-        button("Save", -15.f, 7.f, 78.f, [this] { save(clean(m_name->getString())); });
-        button("Load", 68.f, 7.f, 78.f, [this] { load(clean(m_name->getString())); });
-        button("Rename", -15.f, -94.f, 78.f, [this] { renameMacro(clean(m_name->getString())); });
-        button("Delete", 68.f, -94.f, 78.f, [this] {
+        button("Save", -15.f, -10.f, 78.f, [this] { save(clean(m_name->getString())); });
+        button("Load", 68.f, -10.f, 78.f, [this] { load(clean(m_name->getString())); });
+        button("Clear", 151.f, -10.f, 78.f, [] {
+            inputs.clear();
+            lastRun.clear();
+            nextInput = 0;
+        });
+        m_stats = text("", 68.f, -40.f);
+        button("Rename", 20.f, -72.f, 90.f, [this] { renameMacro(clean(m_name->getString())); });
+        button("Delete", 116.f, -72.f, 90.f, [this] {
             if (selected.empty()) return toast("Tap a macro in the list first");
             if (m_armed != selected) {
                 m_armed = selected;
@@ -306,26 +356,44 @@ class NicoPopup : public Popup {
             selected.clear();
             m_armed.clear();
         });
-        button("Clear", 151.f, 7.f, 78.f, [] {
-            lastRun.clear();
-            inputs.clear();
-            nextInput = 0;
-        });
 
-        m_stats = CCLabelBMFont::create("", "bigFont.fnt");
-        addText(m_stats, 68.f, -26.f, .4f);
-
-        m_noclip = button("Noclip", -15.f, -60.f, 78.f, [] { noclip = !noclip; });
-        m_click = button("Clicker", 68.f, -60.f, 78.f, [] { autoclick = !autoclick; });
-        m_speed = button("Speed", 151.f, -60.f, 78.f, [] {
+        m_building = 1;
+        toggle("Safe Noclip", 45.f, &noclip);
+        toggle("Auto Clicker", 12.f, &autoclick);
+        m_speed = button("", 0.f, -21.f, 300.f, [] {
             speed = speed == 1.f ? .75f : speed == .75f ? .5f : speed == .5f ? .25f : speed == .25f ? 2.f : 1.f;
         });
+        text("Helped runs do not save progress", 0.f, -65.f);
 
+        m_building = 2;
+        m_theme = button("", 0.f, 45.f, 300.f, [] {
+            Mod::get()->setSavedValue<int>("theme", (Mod::get()->getSavedValue<int>("theme", 0) + 1) % 4);
+        });
+        m_size = button("", 0.f, 12.f, 300.f, [] {
+            Mod::get()->setSavedValue<int>("button-size", (Mod::get()->getSavedValue<int>("button-size", 1) + 1) % 3);
+        });
+        button("Open macros folder", 0.f, -21.f, 300.f, [] {
+            (void) macroPath("macro");
+            (void) utils::file::openFolder(Mod::get()->getSaveDir() / "macros");
+        });
+        button("Reset settings", 0.f, -54.f, 300.f, [] {
+            Mod::get()->setSavedValue<int>("theme", 0);
+            Mod::get()->setSavedValue<int>("button-size", 1);
+            Mod::get()->setSavedValue<double>("button-x", -1.0);
+            speed = 1.f;
+            noclip = autoclick = false;
+            toast("Settings reset");
+        });
+        text("Pause again to see button changes", 0.f, -90.f);
+
+        m_building = -1;
         this->refresh();
         return true;
     }
 
 public:
+    ~NicoPopup() override { menuOpen = false; }
+
     static NicoPopup* create() {
         auto popup = new NicoPopup;
         if (popup->init()) {
@@ -337,26 +405,81 @@ public:
     }
 };
 
+class DragButton : public CCLayer {
+    CCNode* m_icon = nullptr;
+    CCPoint m_start, m_grab;
+    bool m_moved = false;
+    float m_radius = 22.f;
+
+    bool init() override {
+        if (!CCLayer::init()) return false;
+        int size = Mod::get()->getSavedValue<int>("button-size", 1);
+        m_radius = size == 0 ? 17.f : size == 2 ? 28.f : 22.f;
+        m_icon = CCNode::create();
+        auto color = accent();
+        auto circle = CCDrawNode::create();
+        circle->drawDot({0.f, 0.f}, m_radius, {1.f, 1.f, 1.f, 1.f});
+        circle->drawDot({0.f, 0.f}, m_radius - 2.f, {color.r / 255.f, color.g / 255.f, color.b / 255.f, 1.f});
+        m_icon->addChild(circle);
+        auto letter = CCLabelBMFont::create("N", "bigFont.fnt");
+        letter->setScale(m_radius / 25.f);
+        m_icon->addChild(letter);
+        auto win = CCDirector::get()->getWinSize();
+        auto x = static_cast<float>(Mod::get()->getSavedValue<double>("button-x", -1.0));
+        auto y = static_cast<float>(Mod::get()->getSavedValue<double>("button-y", -1.0));
+        if (x < 0) {
+            x = win.width / 2 - 145.f;
+            y = win.height / 2 + 32.f;
+        }
+        m_icon->setPosition({x, y});
+        this->addChild(m_icon);
+        this->setTouchEnabled(true);
+        return true;
+    }
+
+    void registerWithTouchDispatcher() override {
+        CCDirector::get()->getTouchDispatcher()->addTargetedDelegate(this, -600, true);
+    }
+
+    bool ccTouchBegan(CCTouch* touch, CCEvent*) override {
+        m_start = touch->getLocation();
+        if (menuOpen || m_start.getDistance(m_icon->getPosition()) > m_radius + 4.f) return false;
+        m_grab = m_icon->getPosition() - m_start;
+        m_moved = false;
+        return true;
+    }
+
+    void ccTouchMoved(CCTouch* touch, CCEvent*) override {
+        auto point = touch->getLocation();
+        if (point.getDistance(m_start) > 8.f) m_moved = true;
+        if (!m_moved) return;
+        auto win = CCDirector::get()->getWinSize();
+        auto next = point + m_grab;
+        m_icon->setPosition({std::clamp(next.x, m_radius, win.width - m_radius),
+                             std::clamp(next.y, m_radius, win.height - m_radius)});
+    }
+
+    void ccTouchEnded(CCTouch*, CCEvent*) override {
+        if (!m_moved) return NicoPopup::create()->show();
+        Mod::get()->setSavedValue<double>("button-x", m_icon->getPositionX());
+        Mod::get()->setSavedValue<double>("button-y", m_icon->getPositionY());
+    }
+
+public:
+    static DragButton* create() {
+        auto button = new DragButton;
+        if (button->init()) {
+            button->autorelease();
+            return button;
+        }
+        delete button;
+        return nullptr;
+    }
+};
+
 class $modify(PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
-        auto node = CCNode::create();
-        node->setContentSize({44.f, 44.f});
-        auto circle = CCDrawNode::create();
-        circle->drawDot({22.f, 22.f}, 22.f, {1.f, 1.f, 1.f, 1.f});
-        circle->drawDot({22.f, 22.f}, 20.f, {.05f, .25f, .65f, 1.f});
-        node->addChild(circle);
-        auto letter = CCLabelBMFont::create("N", "bigFont.fnt");
-        letter->setPosition({22.f, 23.f});
-        letter->setScale(.9f);
-        node->addChild(letter);
-        auto item = CCMenuItemExt::createSpriteExtra(node, [](auto) {
-            NicoPopup::create()->show();
-        });
-        auto menu = CCMenu::create();
-        menu->addChild(item);
-        auto win = CCDirector::get()->getWinSize();
-        menu->setPosition({win.width / 2 - 145.f, win.height / 2 + 32.f});
-        this->addChild(menu, 20);
+        this->addChild(DragButton::create(), 20);
     }
 };
