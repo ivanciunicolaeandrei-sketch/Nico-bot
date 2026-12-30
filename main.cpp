@@ -4,6 +4,7 @@
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/CCScheduler.hpp>
 #include <sstream>
+#include <cmath>
 
 using namespace geode::prelude;
 
@@ -250,6 +251,66 @@ static CCScale9Sprite* box(float w, float h, ccColor3B color) {
     return bg;
 }
 
+class ThemeArt : public CCNode {
+    CCDrawNode* art = nullptr;
+    float phase = 0.f;
+public:
+    static ThemeArt* create() {
+        auto n = new ThemeArt;
+        if (!n->init()) { delete n; return nullptr; }
+        n->autorelease(); return n;
+    }
+    bool init() override {
+        if (!CCNode::init()) return false;
+        art = CCDrawNode::create(); addChild(art);
+        scheduleUpdate(); update(0); return true;
+    }
+    void update(float dt) override {
+        phase += dt; art->clear();
+        auto c = accent(); auto b = panelColor();
+        ccColor4F ink{c.r/255.f,c.g/255.f,c.b/255.f,.32f};
+        CCPoint panel[] = {{-215,-135},{215,-135},{215,135},{-215,135}};
+        art->drawPolygon(panel,4,{b.r/255.f,b.g/255.f,b.b/255.f,.97f},0,{0,0,0,0});
+        int theme = themeIndex();
+        if (theme == 4) {
+            for(int i=0;i<90;++i) {
+                float x = float((i*137)%420)-210, y=float((i*73)%260)-130;
+                art->drawDot({x,y}, .5f+(i%3)*.4f,{.75f,.8f,1.f,.25f+.18f*std::sin(phase*2+i)});
+            }
+            for(int i=0;i<12;++i) art->drawDot({-165.f+i*2.f,90.f-i*3.f},22.f-i,{.3f,.2f,.8f,.035f});
+        } else if(theme == 5) {
+            for(int i=0;i<5;++i) {
+                float x=-210.f+i*8;
+                art->drawSegment({x,-130},{x,130},.7f,ink);
+                art->drawSegment({-210,125.f-i*5},{210,125.f-i*5},.5f,ink);
+            }
+        } else if(theme == 6) {
+            for(int i=0;i<12;++i) {
+                float y=-130.f+i*23;
+                CCPoint spike[]={{-215,y},{-190.f+(i%3)*6,y+10},{-215,y+20}};
+                art->drawPolygon(spike,3,ink,0,ink);
+            }
+        } else if(theme == 7) {
+            for(int i=0;i<8;++i) {
+                float y=-115.f+i*32, x=-195.f+(i%2)*12;
+                CCPoint crystal[]={{x-10,y},{x-6,y+15},{x+4,y+20},{x+10,y+2},{x+3,y-12}};
+                art->drawPolygon(crystal,5,{.45f,.18f,.65f,.25f},.6f,ink);
+                art->drawSegment({x+4,y+20},{x+3,y-12},.6f,ink);
+            }
+        }
+        for(int band=0;band<5;++band) {
+            CCPoint prev;
+            for(int j=0;j<=64;++j) {
+                float y=-130.f+j*260.f/64.f;
+                float x=190.f+12.f*std::sin(y*.032f+phase*1.2f+band*.36f)+5.f*std::sin(y*.06f-phase*.7f);
+                CCPoint pt{x,y};
+                if(j) art->drawSegment(prev,pt, .65f+band*.16f,{ink.r,ink.g,ink.b,.13f+band*.025f});
+                prev=pt;
+            }
+        }
+    }
+};
+
 class NicoPopup : public Popup {
     struct Btn { CCScale9Sprite* bg; CCLabelBMFont* label; CCMenuItemSpriteExtra* item; };
     struct Switch { CCScale9Sprite* track; CCDrawNode* knob; bool* value; };
@@ -351,7 +412,7 @@ class NicoPopup : public Popup {
             }
         }
         m_wasSelecting = m_selecting; m_previousTab = tab;
-        m_bgSprite->setColor(panelColor());
+        m_bgSprite->setVisible(false);
         set(m_clickRate, fmt::format("Auto click interval: {} ticks", clickPeriod), false);
         if (m_selecting) for (auto const& [node, page] : m_paged) node->setVisible(false);
         set(m_record, "Record", mode == Mode::Record);
@@ -380,7 +441,10 @@ class NicoPopup : public Popup {
     bool init() {
         if (!Popup::init(430.f, 270.f, "square02b_001.png", {0, 0, 80, 80})) return false;
         menuOpen = true;
-        m_bgSprite->setColor({6, 12, 28});
+        m_bgSprite->setVisible(false);
+        auto art = ThemeArt::create();
+        m_mainLayer->addChildAtPosition(art, Anchor::Center, {0.f, 0.f});
+        art->setZOrder(-1);
         text("NICO BOT", 0.f, 118.f)->setScale(1.f);
         m_selector = button("Replay", 145.f, 90.f, 100.f, [this] { m_selecting = !m_selecting; });
         for (int i = 0; i < 4; ++i)
