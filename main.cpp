@@ -274,7 +274,7 @@ class StepButton : public CCLayer {
     bool init() override {
         if (!CCLayer::init()) return false;
         auto win = CCDirector::get()->getWinSize();
-        m_center = {win.width - 40.f, 80.f};
+        m_center = CCPoint(win.width - 40.f, 80.f);
         auto dot = CCDrawNode::create();
         dot->drawDot(m_center, 24.f, {.1f, .5f, .9f, .7f});
         this->addChild(dot);
