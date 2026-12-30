@@ -17,6 +17,8 @@ static size_t nextInput = 0;
 static int current = 0, clickTick = 0;
 static bool injecting = false, noclip = false, autoclick = false;
 static float speed = 1.f;
+static bool showHud = true;
+static std::string levelName = "macro";
 
 static bool assisted() {
     return mode == Mode::Replay || noclip || autoclick || speed != 1.f;
@@ -33,6 +35,7 @@ class $modify(GJBaseGameLayer) {
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         if (auto pl = PlayLayer::get()) {
             current = m_gameState.m_currentProgress;
+            if (pl->m_level) levelName = pl->m_level->m_levelName;
             // no saved progress once the bot or a cheat has helped
             if (assisted()) pl->m_isTestMode = true;
             if (mode == Mode::Replay) {
@@ -99,14 +102,14 @@ class $modify(CCScheduler) {
             hud->setPosition({CCDirector::get()->getWinSize().width / 2, 12.f});
             pl->addChild(hud, 1000);
         }
-        hud->setVisible(mode != Mode::Off);
+        hud->setVisible(showHud && mode != Mode::Off);
         if (mode != Mode::Off)
             hud->setString(fmt::format("{}  inputs {}  frame {}", mode == Mode::Record ? "REC" : "PLAY", inputs.size(), current).c_str());
     }
 };
 
 static std::string clean(std::string name) {
-    std::erase_if(name, [](unsigned char c) { return !std::isalnum(c) && c != '_' && c != '-'; });
+    std::erase_if(name, [](unsigned char c) { return !std::isalnum(c) && c != '_' && c != '-' && c != ' '; });
     return name.empty() ? "macro" : name;
 }
 
@@ -122,7 +125,7 @@ static std::vector<std::string> readNames() {
     if (text.isOk()) {
         std::istringstream in(text.unwrap());
         std::string n;
-        while (in >> n) names.push_back(n);
+        while (std::getline(in, n)) if (!n.empty()) names.push_back(n);
     }
     return names;
 }
@@ -232,7 +235,9 @@ class NicoPopup : public Popup {
     TextInput* m_name = nullptr;
     CCLabelBMFont* m_stats = nullptr;
     Btn m_record{}, m_replay{}, m_speed{}, m_theme{}, m_size{};
-    std::array<Btn, 3> m_tabs{};
+    Btn m_selector{};
+    bool m_selecting = false;
+    std::array<Btn, 4> m_tabs{};
     std::array<Btn, 5> m_rows{};
     std::vector<Switch> m_switches;
     std::vector<std::pair<CCNode*, int>> m_paged;
@@ -247,9 +252,9 @@ class NicoPopup : public Popup {
         node->setContentSize({w, 25.f});
         auto edge = box(w + 2.f, 27.f, accent());
         edge->setPosition({w / 2, 12.5f});
-        edge->setOpacity(110);
+        edge->setOpacity(0);
         node->addChild(edge);
-        auto bg = box(w, 25.f, {18, 36, 68});
+        auto bg = box(w, 25.f, {24, 27, 36});
         node->addChild(bg);
         auto label = CCLabelBMFont::create(text, "chatFont.fnt");
         label->setPosition({w / 2, 13.f});
@@ -281,7 +286,7 @@ class NicoPopup : public Popup {
     void set(Btn const& b, std::string const& text, bool on) {
         b.label->setString(text.c_str());
         b.label->limitLabelWidth(b.item->getContentSize().width - 10.f, .7f, .1f);
-        b.bg->setColor(on ? accent() : ccColor3B{18, 36, 68});
+        b.bg->setColor(on ? accent() : ccColor3B{24, 27, 36});
     }
 
     CCLabelBMFont* text(char const* value, float x, float y) {
@@ -301,10 +306,12 @@ class NicoPopup : public Popup {
 
     void refresh() {
         for (auto const& [node, page] : m_paged) node->setVisible(page == tab);
-        char const* titles[] = {"Record", "Assist", "Settings"};
-        for (int i = 0; i < 3; ++i) set(m_tabs[i], titles[i], tab == i);
+        char const* titles[] = {"Replay", "Assist", "Settings", "Visuals"};
+        set(m_selector, titles[tab], false);
+        for (int i = 0; i < 4; ++i) { set(m_tabs[i], titles[i], tab == i); m_tabs[i].item->setVisible(m_selecting); }
+        if (m_selecting) for (auto const& [node, page] : m_paged) node->setVisible(false);
         set(m_record, "Record", mode == Mode::Record);
-        set(m_replay, "Replay", mode == Mode::Replay);
+        set(m_replay, mode == Mode::Replay ? "[X] Replay" : "[ ] Replay", mode == Mode::Replay);
         set(m_speed, fmt::format("Speed: {}x", speed), speed != 1.f);
         char const* themes[] = {"Cyan", "Blue", "Purple", "Green"};
         set(m_theme, fmt::format("Theme: {}", themes[Mod::get()->getSavedValue<int>("theme", 0) % 4]), false);
@@ -320,7 +327,7 @@ class NicoPopup : public Popup {
         for (size_t i = 0; i < 5; ++i) {
             size_t n = m_page * 5 + i;
             bool has = n < m_names.size();
-            m_rows[i].item->setVisible(has && tab == 0);
+            m_rows[i].item->setVisible(has && tab == 0 && !m_selecting);
             if (has) set(m_rows[i], m_names[n], m_names[n] == picked);
         }
         m_stats->setString(fmt::format("Inputs: {}   Frame: {}", inputs.size(), current).c_str());
@@ -339,8 +346,9 @@ class NicoPopup : public Popup {
         card(0.f, -25.f, 334.f, 192.f, 1);
         card(0.f, -25.f, 334.f, 192.f, 2);
         text("NICO BOT", 0.f, 118.f)->setScale(1.f);
-        for (int i = 0; i < 3; ++i)
-            m_tabs[i] = button("", -105.f + 105.f * i, 90.f, 100.f, [i] { tab = i; });
+        m_selector = button("Replay", 145.f, 90.f, 100.f, [this] { m_selecting = !m_selecting; });
+        for (int i = 0; i < 4; ++i)
+            m_tabs[i] = button("", 0.f, 55.f - 36.f * i, 180.f, [this, i] { tab = i; m_selecting = false; });
 
         m_building = 0;
         text("My macros", -140.f, 62.f);
@@ -353,13 +361,12 @@ class NicoPopup : public Popup {
             });
         }
         button("More", -140.f, -100.f, 70.f, [this] { ++m_page; });
-        m_name = TextInput::create(185.f, "Macro name", "chatFont.fnt");
-        if (!selected.empty()) m_name->setString(selected);
-        m_mainLayer->addChildAtPosition(m_name, Anchor::Center, {40.f, 55.f});
+        m_name = TextInput::create(235.f, "Macro name", "chatFont.fnt");
+        m_name->setString(clean(levelName));
+        m_mainLayer->addChildAtPosition(m_name, Anchor::Center, {68.f, 55.f});
         m_paged.push_back({m_name, 0});
-        button("Type", 170.f, 55.f, 52.f, [this] { m_name->focus(); });
-        m_record = button("Record", -15.f, 20.f, 78.f, [] { mode = mode == Mode::Record ? Mode::Off : Mode::Record; });
-        m_replay = button("Replay", 68.f, 20.f, 78.f, [] { mode = mode == Mode::Replay ? Mode::Off : Mode::Replay; });
+        m_record = button("Record", -15.f, 20.f, 78.f, [this] { if (mode == Mode::Record) { mode = Mode::Off; lastRun = inputs; } else { inputs.clear(); lastRun.clear(); nextInput = 0; m_name->setString(clean(levelName)); mode = Mode::Record; } });
+        m_replay = button("Replay", 68.f, 20.f, 78.f, [] { if (mode == Mode::Replay) { mode = Mode::Off; return; } if (inputs.empty()) return toast("Load or record a macro first"); nextInput = 0; mode = Mode::Replay; if (auto pl = PlayLayer::get()) pl->m_isTestMode = true; });
         button("Continue", 151.f, 20.f, 78.f, [] {
             std::erase_if(inputs, [](Input const& i) { return i.frame >= current; });
             mode = Mode::Record;
@@ -416,8 +423,13 @@ class NicoPopup : public Popup {
         });
         text("Pause again to see button changes", 0.f, -90.f);
 
+        m_building = 3;
+        toggle("Replay HUD", 45.f, &showHud);
+        text("Show recording and replay statistics", 0.f, 5.f);
         m_building = -1;
         this->refresh();
+        m_mainLayer->setScale(.85f);
+        m_mainLayer->runAction(CCEaseBackOut::create(CCScaleTo::create(.22f, 1.f)));
         return true;
     }
 
@@ -458,8 +470,8 @@ class DragButton : public CCLayer {
         auto x = static_cast<float>(Mod::get()->getSavedValue<double>("button-x", -1.0));
         auto y = static_cast<float>(Mod::get()->getSavedValue<double>("button-y", -1.0));
         if (x < 0) {
-            x = win.width / 2 - 145.f;
-            y = win.height / 2 + 32.f;
+            x = win.width - m_radius - 12.f;
+            y = win.height - m_radius - 12.f;
         }
         m_icon->setPosition({x, y});
         this->addChild(m_icon);
@@ -490,7 +502,7 @@ class DragButton : public CCLayer {
     }
 
     void ccTouchEnded(CCTouch*, CCEvent*) override {
-        if (!m_moved) return NicoPopup::create()->show();
+        if (!m_moved) { if (auto popup = NicoPopup::create()) popup->show(); return; }
         Mod::get()->setSavedValue<double>("button-x", m_icon->getPositionX());
         Mod::get()->setSavedValue<double>("button-y", m_icon->getPositionY());
     }
