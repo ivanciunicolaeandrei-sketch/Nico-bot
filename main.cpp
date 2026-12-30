@@ -396,7 +396,7 @@ static std::string clean(std::string name) {
 }
 
 static auto customRoot() {
-    return Mod::get()->getConfigDir().parent_path() / "nico-bot";
+    return Mod::get()->getConfigDir() / ".." / "nico-bot";
 }
 static auto macroPath(std::string const& name) {
     auto dir = customRoot() / "macros";
