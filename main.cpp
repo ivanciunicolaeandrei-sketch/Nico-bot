@@ -3,6 +3,8 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/CCScheduler.hpp>
+#include <Geode/utils/general.hpp>
+#include <algorithm>
 #include <sstream>
 #include <cmath>
 #include <cctype>
@@ -29,6 +31,31 @@ static float measuredTPS = 0.f, measuredFPS = 0.f, sampleTime = 0.f;
 static int ticks = 0, frames = 0;
 static int clickPeriod = 20;
 static std::string levelName = "macro";
+static std::vector<Input> cleared;
+static std::vector<int> presses;
+static int sessionAttempts = 0, noclipHits = 0, lastHitFrame = -100;
+static bool held = false, autoLoad = false;
+static bool showPercent = false, showCPS = false, showAttempts = false, showHits = false, showClicks = false;
+static PlayLayer* seenLevel = nullptr;
+static void autoLoadFor(std::string const& name);
+
+static bool hasPress(std::vector<Input> const& run) {
+    return std::any_of(run.begin(), run.end(), [](Input const& i) { return i.down; });
+}
+// after a death the current attempt is empty, so fall back to the previous one
+static std::vector<Input> const& bestRun() {
+    return hasPress(inputs) || lastRun.empty() ? inputs : lastRun;
+}
+static void stopRecording() {
+    if (!hasPress(inputs) && !lastRun.empty()) inputs = lastRun;
+    lastRun = inputs;
+    nextInput = 0;
+    mode = Mode::Off;
+}
+static std::string duration(int frame) {
+    int sec = frame / 240;
+    return fmt::format("{}:{:02}", sec / 60, sec % 60);
+}
 
 static bool assisted() {
     return mode == Mode::Replay || noclip || autoclick || speed != 1.f;
@@ -39,6 +66,10 @@ class $modify(GJBaseGameLayer) {
         bool playing = PlayLayer::get();
         if (playing && mode == Mode::Replay && !injecting) return;
         GJBaseGameLayer::handleButton(down, button, p1);
+        if (playing && button == 1) {
+            held = down;
+            if (down) presses.push_back(current);
+        }
         if (playing && mode == Mode::Record) inputs.push_back({current, button, p1, down});
     }
 
@@ -49,6 +80,10 @@ class $modify(GJBaseGameLayer) {
             if (pl->m_level) levelName = pl->m_level->m_levelName;
             // no saved progress once the bot or a cheat has helped
             if (assisted()) pl->m_isTestMode = true;
+            if (pl != seenLevel && pl->m_level) {
+                seenLevel = pl;
+                if (autoLoad && mode == Mode::Off) autoLoadFor(levelName);
+            }
             if (mode == Mode::Replay) {
                 injecting = true;
                 while (nextInput < inputs.size() && inputs[nextInput].frame <= current) {
@@ -59,7 +94,7 @@ class $modify(GJBaseGameLayer) {
             } else if (autoclick && !isHalfTick) {
                 ++clickTick;
                 if (clickTick % clickPeriod == 1) this->handleButton(true, 1, true);
-                if (clickTick % clickPeriod == 11) this->handleButton(false, 1, true);
+                if (clickTick % clickPeriod == 1 + clickPeriod / 2) this->handleButton(false, 1, true);
             }
         }
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
@@ -84,6 +119,20 @@ class $modify(PlayLayer) {
         while (nextInput < inputs.size() && inputs[nextInput].frame < now) ++nextInput;
         current = now;
         clickTick = 0;
+        presses.clear();
+        held = false;
+        noclipHits = 0;
+        lastHitFrame = -100;
+        ++sessionAttempts;
+    }
+
+    // bug: replay stayed on after leaving, and locked input in the next level
+    void onQuit() {
+        if (mode == Mode::Record) stopRecording();
+        mode = Mode::Off;
+        seenLevel = nullptr;
+        sessionAttempts = 0;
+        PlayLayer::onQuit();
     }
 
     void levelComplete() {
@@ -97,7 +146,11 @@ class $modify(PlayLayer) {
     }
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
-        if (noclip && object != m_anticheatSpike) return;
+        if (noclip && object != m_anticheatSpike) {
+            if (current - lastHitFrame > 12) ++noclipHits;
+            lastHitFrame = current;
+            return;
+        }
         PlayLayer::destroyPlayer(player, object);
     }
 };
@@ -121,13 +174,44 @@ class $modify(CCScheduler) {
             hud->setPosition({CCDirector::get()->getWinSize().width / 2, 12.f});
             pl->addChild(hud, 1000);
         }
+        std::erase_if(presses, [](int f) { return f <= current - 240; });
         std::string info;
-        if (showHud && mode != Mode::Off)
-            info = mode == Mode::Record ? "REC" : "PLAY";
+        if (showHud && mode == Mode::Record) info = fmt::format("REC {}", inputs.size());
+        if (showHud && mode == Mode::Replay) info = fmt::format("PLAY {}/{}", nextInput, inputs.size());
+        if (showPercent) info += fmt::format("  {:.2f}%", pl->getCurrentPercent());
+        if (showCPS) info += fmt::format("  CPS: {}", presses.size());
+        if (showAttempts) info += fmt::format("  Att: {}", sessionAttempts);
+        if (showHits && noclip) info += fmt::format("  Hits: {}", noclipHits);
         if (showTPS) info += fmt::format("  TPS: {:.0f}", measuredTPS);
         if (showFPS) info += fmt::format("  FPS: {:.0f}", measuredFPS);
         hud->setVisible(!info.empty());
         hud->setString(info.c_str());
+
+        float iconX = CCDirector::get()->getWinSize().width / 2 - hud->getScaledContentSize().width / 2 - 9.f;
+        auto mark = [&](char const* id, char const* file, bool on) {
+            auto icon = static_cast<CCSprite*>(pl->getChildByID(id));
+            if (!icon) {
+                icon = CCSprite::create(file);
+                if (!icon) return;
+                icon->setID(id);
+                icon->setScale(9.f / icon->getContentSize().width);
+                pl->addChild(icon, 1000);
+            }
+            icon->setPosition({iconX, 12.f});
+            icon->setVisible(on);
+        };
+        mark("rec-icon"_spr, "nb-rec.png"_spr, showHud && mode == Mode::Record);
+        mark("play-icon"_spr, "nb-play.png"_spr, showHud && mode == Mode::Replay);
+
+        auto dot = static_cast<CCDrawNode*>(pl->getChildByID("click-dot"_spr));
+        if (!dot) {
+            dot = CCDrawNode::create();
+            dot->setID("click-dot"_spr);
+            dot->setPosition({24.f, 24.f});
+            pl->addChild(dot, 1000);
+        }
+        dot->clear();
+        if (showClicks) dot->drawDot({0.f, 0.f}, held ? 11.f : 8.f, held ? ccColor4F{.3f, .95f, 1.f, .9f} : ccColor4F{1.f, 1.f, 1.f, .25f});
     }
 };
 
@@ -167,7 +251,7 @@ static void toast(std::string const& text) {
 }
 
 static void save(std::string const& name) {
-    auto const& run = inputs.empty() ? lastRun : inputs;
+    auto const& run = bestRun();
     if (run.empty()) return toast("Nothing recorded yet");
     std::string data;
     for (auto const& i : run)
@@ -222,6 +306,50 @@ static void removeMacro(std::string const& name) {
     (void) utils::file::writeString(Mod::get()->getSaveDir() / "index.txt", data);
 }
 
+static bool isStarred(std::string const& name) {
+    return Mod::get()->getSavedValue<bool>("star-" + name, false);
+}
+static std::vector<std::string> sortedNames() {
+    auto names = readNames();
+    std::stable_partition(names.begin(), names.end(), isStarred);
+    return names;
+}
+static void autoLoadFor(std::string const& level) {
+    auto name = clean(level);
+    if (utils::file::readString(macroPath(name)).isOk()) { cleared = bestRun(); load(name); }
+}
+static std::string freeName(std::string const& base) {
+    std::string name = base;
+    for (int n = 2; n < 1000 && utils::file::readString(macroPath(name)).isOk(); ++n)
+        name = fmt::format("{}-{}", base, n);
+    return name;
+}
+static void copyMacro() {
+    if (inputs.empty()) return toast("Load or record a macro first");
+    std::string data;
+    for (auto const& i : inputs)
+        data += fmt::format("{} {} {} {}\n", i.frame, i.button, int(i.p1), int(i.down));
+    if (utils::clipboard::write(data)) toast("Macro copied");
+    else toast("Copy failed");
+}
+static void pasteMacro() {
+    if (mode != Mode::Off) return toast("Stop record or replay first");
+    std::istringstream in(utils::clipboard::read());
+    std::vector<Input> got;
+    Input i;
+    while (in >> i.frame >> i.button >> i.p1 >> i.down) {
+        if (i.frame < 0 || i.button < 1 || i.button > 3 || (!got.empty() && i.frame < got.back().frame) || got.size() >= 200000)
+            return toast("Clipboard is not a Nico macro");
+        got.push_back(i);
+    }
+    if (got.empty() || !in.eof()) return toast("Clipboard is not a Nico macro");
+    inputs = got;
+    lastRun.clear();
+    nextInput = 0;
+    selected.clear();
+    toast(fmt::format("Pasted {} inputs. Tap Save to keep it", inputs.size()));
+}
+
 static void renameMacro(std::string const& to) {
     if (selected.empty()) return toast("Tap a macro in the list first");
     if (to == selected) return toast("Type a new name first");
@@ -229,8 +357,11 @@ static void renameMacro(std::string const& to) {
     auto text = utils::file::readString(macroPath(selected));
     if (text.isErr() || utils::file::writeString(macroPath(to), text.unwrap()).isErr())
         return toast("Rename failed");
+    bool star = isStarred(selected);
+    Mod::get()->setSavedValue<bool>("star-" + selected, false);
     removeMacro(selected);
     remember(to);
+    Mod::get()->setSavedValue<bool>("star-" + to, star);
     selected = to;
     toast("Renamed to " + to);
 }
@@ -240,6 +371,22 @@ static bool customTheme = false;
 static bool performance = true;
 static bool menuOpen = false;
 static int tab = 0;
+
+static std::pair<char const*, bool*> const flags[] = {
+    {"auto-save", &autoSave}, {"animate", &animateArt}, {"hud", &showHud}, {"tps", &showTPS},
+    {"fps", &showFPS}, {"percent", &showPercent}, {"cps", &showCPS}, {"attempts", &showAttempts},
+    {"hits", &showHits}, {"clicks", &showClicks}, {"auto-load", &autoLoad}, {"sidebar", &specialSidebar},
+    {"perf", &performance}, {"custom-theme", &customTheme}};
+static void saveSettings() {
+    for (auto const& [key, value] : flags) Mod::get()->setSavedValue<bool>(key, *value);
+    Mod::get()->setSavedValue<int>("click-period", clickPeriod);
+}
+$on_mod(Loaded) {
+    for (auto const& [key, value] : flags) *value = Mod::get()->getSavedValue<bool>(key, *value);
+    clickPeriod = std::clamp(Mod::get()->getSavedValue<int>("click-period", 20), 10, 40);
+}
+static int wallIndex() { return std::clamp(Mod::get()->getSavedValue<int>("wallpaper", 1), 0, 3); }
+static float buttonAlpha() { return std::clamp(Mod::get()->getSavedValue<int>("button-alpha", 100), 40, 100) / 100.f; }
 
 static int themeIndex() { return std::clamp(Mod::get()->getSavedValue<int>("theme", 0), 0, 25); }
 static ccColor3B panelColor() {
@@ -322,7 +469,11 @@ public:
 
 class NicoPopup : public Popup {
     struct Btn { CCDrawNode* bg; CCLabelBMFont* label; CCMenuItemSpriteExtra* item; };
-    struct Switch { CCScale9Sprite* track; CCDrawNode* knob; bool* value; };
+    struct Switch { CCScale9Sprite* track; CCDrawNode* knob; bool* value; float width; };
+    CCSprite* m_wall = nullptr;
+    int m_wallShown = -1;
+    CCLabelBMFont* m_info = nullptr;
+    Btn m_wallBtn{}, m_alphaBtn{}, m_star{};
     TextInput* m_search = nullptr;
     TextInput* m_color = nullptr;
     CCLabelBMFont* m_perf = nullptr;
@@ -369,6 +520,7 @@ class NicoPopup : public Popup {
         node->addChild(label);
         auto item = CCMenuItemExt::createSpriteExtra(node, [this, action](auto) {
             action();
+            saveSettings();
             this->refresh();
         });
         m_buttonMenu->addChildAtPosition(item, Anchor::Center, {x, y});
@@ -378,18 +530,27 @@ class NicoPopup : public Popup {
         return result;
     }
 
-    void toggle(char const* text, float y, bool* value) {
-        auto b = button(text, 0.f, y, 300.f, [value] { *value = !*value; });
+    void toggle(char const* text, float x, float y, float w, bool* value) {
+        auto b = button(text, x, y, w, [value] { *value = !*value; });
         b.label->setAnchorPoint({0.f, .5f});
-        b.label->setPosition({14.f, 13.f});
+        b.label->setPosition({10.f, 13.f});
+        b.label->limitLabelWidth(w - 56.f, .7f, .1f);
         auto node = b.item->getNormalImage();
         auto track = box(38.f, 17.f, {70, 80, 105});
-        track->setPosition({270.f, 12.5f});
+        track->setPosition({w - 26.f, 12.5f});
         node->addChild(track);
         auto knob = CCDrawNode::create();
         knob->drawDot({0.f, 0.f}, 7.f, {1.f, 1.f, 1.f, 1.f});
         node->addChild(knob);
-        m_switches.push_back({track, knob, value});
+        m_switches.push_back({track, knob, value, w});
+    }
+
+    void picture(CCNode* parent, char const* file, float size, CCPoint at) {
+        auto sprite = CCSprite::create(file);
+        if (!sprite) return;
+        sprite->setScale(size / sprite->getContentSize().width);
+        sprite->setPosition(at);
+        parent->addChild(sprite);
     }
 
     void paint(Btn const& b, bool on) {
@@ -407,7 +568,9 @@ class NicoPopup : public Popup {
     }
     void set(Btn const& b, std::string const& text, bool on) {
         b.label->setString(text.c_str());
-        b.label->limitLabelWidth(b.item->getContentSize().width - 10.f, .7f, .1f);
+        float room = 10.f;
+        for (auto const& t : m_tabs) if (t.item == b.item) room = 26.f;
+        b.label->limitLabelWidth(b.item->getContentSize().width - room, .7f, .1f);
         paint(b, on);
 
     }
@@ -430,7 +593,7 @@ class NicoPopup : public Popup {
     void refresh() {
         for(auto const& b : m_controls) paint(b,false);
         for (auto const& [node, page] : m_paged) node->setVisible(page == tab || (page == 5 && tab == 0 && m_replayTools) || (page == 6 && tab == 0) || (page == 7 && tab == 1 && m_visionUnlocked));
-        char const* titles[] = {"01 Replay", "02 Assist", "03 Setup", "04 Visuals", "05 special:3"};
+        char const* titles[] = {"Replay", "Assist", "Setup", "Visuals", "special:3"};
         set(m_selector, titles[tab], false);
         m_selector.item->setVisible(false);
         for (int i = 0; i < 5; ++i) {
@@ -463,16 +626,34 @@ class NicoPopup : public Popup {
         set(m_size, fmt::format("Button size: {}", sizes[Mod::get()->getSavedValue<int>("button-size", 1) % 3]), false);
         for (auto const& sw : m_switches) {
             sw.track->setColor(*sw.value ? accent() : ccColor3B{70, 80, 105});
-            sw.knob->setPosition({*sw.value ? 280.f : 260.f, 12.5f});
+            sw.knob->setPosition({sw.width - (*sw.value ? 16.f : 36.f), 12.5f});
         }
-        m_names = readNames();
+        char const* walls[] = {"None", "Space", "Grid", "Waves"};
+        set(m_wallBtn, fmt::format("Wallpaper: {}", walls[wallIndex()]), false);
+        set(m_alphaBtn, fmt::format("Button opacity: {:.0f}%", buttonAlpha() * 100), false);
+        if (m_wallShown != wallIndex()) {
+            m_wallShown = wallIndex();
+            if (m_wall) m_wall->removeFromParent();
+            m_wall = m_wallShown == 1 ? CCSprite::create("nb-space.png"_spr)
+                : m_wallShown == 2 ? CCSprite::create("nb-grid.png"_spr)
+                : m_wallShown == 3 ? CCSprite::create("nb-waves.png"_spr) : nullptr;
+            if (m_wall) {
+                m_wall->setScaleX(430.f / m_wall->getContentSize().width);
+                m_wall->setScaleY(270.f / m_wall->getContentSize().height);
+                m_wall->setOpacity(105);
+                m_mainLayer->addChildAtPosition(m_wall, Anchor::Center, {0.f, 0.f});
+                m_wall->setZOrder(-1);
+            }
+        }
+        set(m_star, !selected.empty() && isStarred(selected) ? "Unstar" : "Star", false);
+        m_names = sortedNames();
         if (m_page * 5 >= m_names.size()) m_page = 0;
         std::string picked = clean(m_name->getString());
         for (size_t i = 0; i < 5; ++i) {
             size_t n = m_page * 5 + i;
             bool has = n < m_names.size();
             m_rows[i].item->setVisible(has && tab == 0 && !m_selecting && !m_replayTools);
-            if (has) set(m_rows[i], m_names[n], m_names[n] == picked);
+            if (has) set(m_rows[i], isStarred(m_names[n]) ? "* " + m_names[n] : m_names[n], m_names[n] == picked);
         }
         if (tab == 0 && m_replayTools) { for (auto const& [node, page] : m_paged) if (page == 0) node->setVisible(false); }
     }
@@ -484,11 +665,17 @@ class NicoPopup : public Popup {
         auto art = ThemeArt::create();
         m_mainLayer->addChildAtPosition(art, Anchor::Center, {0.f, 0.f});
         art->setZOrder(-1);
-        text("NICO // NOVA", -120.f, 116.f)->setScale(1.f);
+        text("NICO // NOVA", -108.f, 116.f)->setScale(1.f);
+        picture(m_mainLayer, "nb-mascot.png"_spr, 28.f, CCPoint{m_mainLayer->getContentSize().width / 2 - 192.f, m_mainLayer->getContentSize().height / 2 + 117.f});
         text("Created by: nicolaegg/orbitplayer", 0.f, -122.f)->setScale(.45f);
         m_selector = button("Replay", 150.f, 115.f, 100.f, [this] { selectTab((tab + 1) % 5); });
         for (int i = 0; i < 5; ++i)
             m_tabs[i] = button("", -164.f + 82.f * i, 87.f, 78.f, [this, i] { selectTab(i); });
+        char const* icons[] = {"nb-replay.png"_spr, "nb-assist.png"_spr, "nb-setup.png"_spr, "nb-visuals.png"_spr, "nb-special.png"_spr};
+        for (int i = 0; i < 5; ++i) {
+            picture(m_tabs[i].item->getNormalImage(), icons[i], 11.f, {12.f, 12.5f});
+            m_tabs[i].label->setPosition({46.f, 13.f});
+        }
 
         m_building = 0;
         text("01 / VAULT", -140.f, 62.f);
@@ -500,13 +687,22 @@ class NicoPopup : public Popup {
                 load(m_names[n]);
             });
         }
-        button("More", -140.f, -100.f, 70.f, [this] { ++m_page; });
+        button("Prev", -170.f, -100.f, 56.f, [this] { if (m_page) --m_page; });
+        button("Next", -110.f, -100.f, 56.f, [this] { ++m_page; });
+        button("Auto name", -15.f, -41.f, 78.f, [this] { m_name->setString(freeName(clean(levelName))); });
+        button("Paste name", 68.f, -41.f, 78.f, [this] {
+            auto text = utils::clipboard::read();
+            if (text.empty()) return toast("Clipboard is empty");
+            m_name->setString(clean(text.substr(0, 40)));
+        });
+        button("Type name", 151.f, -41.f, 78.f, [this] { m_name->focus(); });
+        m_info = text("", 20.f, -104.f);
         m_name = TextInput::create(235.f, "Macro name", "chatFont.fnt");
         m_name->setString(clean(levelName));
         m_mainLayer->addChildAtPosition(m_name, Anchor::Center, {68.f, 55.f});
         m_paged.push_back({m_name, 0});
-        m_record = button("Record", -15.f, 20.f, 78.f, [this] { if (mode == Mode::Record) { mode = Mode::Off; lastRun = inputs; } else { inputs.clear(); lastRun.clear(); nextInput = 0; m_name->setString(clean(levelName)); mode = Mode::Record; } });
-        m_replay = button("Replay", 68.f, 20.f, 78.f, [] { if (mode == Mode::Replay) { mode = Mode::Off; return; } if (inputs.empty()) return toast("Load or record a macro first"); nextInput = 0; mode = Mode::Replay; if (auto pl = PlayLayer::get()) pl->m_isTestMode = true; });
+        m_record = button("Record", -15.f, 20.f, 78.f, [this] { if (mode == Mode::Record) { stopRecording(); } else { inputs.clear(); lastRun.clear(); nextInput = 0; m_name->setString(clean(levelName)); mode = Mode::Record; } });
+        m_replay = button("Replay", 68.f, 20.f, 78.f, [] { if (mode == Mode::Record) stopRecording(); if (mode == Mode::Replay) { mode = Mode::Off; return; } if (inputs.empty()) return toast("Load or record a macro first"); nextInput = 0; mode = Mode::Replay; if (auto pl = PlayLayer::get()) pl->m_isTestMode = true; toast("Restart the level to replay from the start"); });
         button("Continue", 151.f, 20.f, 78.f, [] {
             std::erase_if(inputs, [](Input const& i) { return i.frame >= current; });
             mode = Mode::Record;
@@ -516,38 +712,55 @@ class NicoPopup : public Popup {
             if (!selected.empty()) m_name->setString(selected);
         });
         button("Load", 68.f, -10.f, 78.f, [this] { load(clean(m_name->getString())); });
-        button("Clear", 151.f, -10.f, 78.f, [] {
+        button("Clear", 151.f, -10.f, 78.f, [this] {
+            if (m_armed != "#clear") {
+                m_armed = "#clear";
+                return toast("Tap Clear again to confirm");
+            }
+            m_armed.clear();
+            cleared = bestRun();
             inputs.clear();
             lastRun.clear();
             nextInput = 0;
         });
-        button("Rename", 20.f, -72.f, 90.f, [this] { renameMacro(clean(m_name->getString())); });
-        button("Delete", 116.f, -72.f, 90.f, [this] {
+        button("Rename", -15.f, -72.f, 78.f, [this] { renameMacro(clean(m_name->getString())); });
+        m_star = button("Star", 151.f, -72.f, 78.f, [] {
+            if (selected.empty()) return toast("Tap a macro in the list first");
+            Mod::get()->setSavedValue<bool>("star-" + selected, !isStarred(selected));
+        });
+        button("Delete", 68.f, -72.f, 78.f, [this] {
             if (selected.empty()) return toast("Tap a macro in the list first");
             if (m_armed != selected) {
                 m_armed = selected;
                 return toast("Tap Delete again to remove " + selected);
             }
+            Mod::get()->setSavedValue<bool>("star-" + selected, false);
             removeMacro(selected);
             selected.clear();
             m_armed.clear();
         });
 
         m_building = -1;
-        auto tools = button("Replay tools", 135.f, -104.f, 110.f, [this]{ m_replayTools = !m_replayTools; });
+        auto tools = button("Tools", 151.f, -104.f, 78.f, [this]{ m_replayTools = !m_replayTools; });
         m_paged.push_back({tools.item, 6});
         m_building = 5;
-        m_editInfo = text("Input editor", 0.f, 48.f);
-        button("Previous input", -80.f, 15.f, 145.f, [this]{ if(m_editIndex) --m_editIndex; });
-        button("Next input", 80.f, 15.f, 145.f, [this]{ if(m_editIndex+1<inputs.size()) ++m_editIndex; });
-        button("Frame -1", -80.f, -16.f, 145.f, [this]{ if(mode==Mode::Off && m_editIndex<inputs.size() && inputs[m_editIndex].frame>0 && (!m_editIndex || inputs[m_editIndex].frame>inputs[m_editIndex-1].frame)) --inputs[m_editIndex].frame; });
-        button("Frame +1", 80.f, -16.f, 145.f, [this]{ if(mode==Mode::Off && m_editIndex<inputs.size() && (m_editIndex+1==inputs.size() || inputs[m_editIndex].frame<inputs[m_editIndex+1].frame)) ++inputs[m_editIndex].frame; });
-        button("Save backup", -80.f, -47.f, 145.f, []{ if(mode==Mode::Off) save(clean(levelName)+"-backup"); });
-        button("Duplicate macro", 80.f, -47.f, 145.f, []{ if(mode==Mode::Off) save(clean(levelName)+"-copy"); });
-        button("Back to replay", 0.f, -82.f, 200.f, [this]{ m_replayTools=false; });
+        m_editInfo = text("Input editor", 0.f, 53.f);
+        button("Previous input", -105.f, 24.f, 100.f, [this]{ if(m_editIndex) --m_editIndex; });
+        button("Next input", 0.f, 24.f, 100.f, [this]{ if(m_editIndex+1<inputs.size()) ++m_editIndex; });
+        button("Delete input", 105.f, 24.f, 100.f, [this]{ if(mode==Mode::Off && m_editIndex<inputs.size()) { cleared = inputs; inputs.erase(inputs.begin() + m_editIndex); lastRun.clear(); } });
+        button("Frame -1", -105.f, -5.f, 100.f, [this]{ if(mode==Mode::Off && m_editIndex<inputs.size() && inputs[m_editIndex].frame>0 && (!m_editIndex || inputs[m_editIndex].frame>inputs[m_editIndex-1].frame)) --inputs[m_editIndex].frame; });
+        button("Frame +1", 0.f, -5.f, 100.f, [this]{ if(mode==Mode::Off && m_editIndex<inputs.size() && (m_editIndex+1==inputs.size() || inputs[m_editIndex].frame<inputs[m_editIndex+1].frame)) ++inputs[m_editIndex].frame; });
+        button("Undo", 105.f, -5.f, 100.f, []{ if(mode==Mode::Off && !cleared.empty()) { inputs.swap(cleared); lastRun.clear(); nextInput = 0; } });
+        button("Copy macro", -105.f, -34.f, 100.f, []{ copyMacro(); });
+        button("Paste macro", 0.f, -34.f, 100.f, []{ pasteMacro(); });
+        button("Save backup", 105.f, -34.f, 100.f, []{ if(mode==Mode::Off) save(clean(levelName)+"-backup"); });
+        button("First input", -105.f, -63.f, 100.f, [this]{ m_editIndex = 0; });
+        button("Last input", 0.f, -63.f, 100.f, [this]{ if(!inputs.empty()) m_editIndex = inputs.size() - 1; });
+        button("Duplicate", 105.f, -63.f, 100.f, []{ if(mode==Mode::Off) save(clean(levelName)+"-copy"); });
+        button("Back to replay", 0.f, -100.f, 140.f, [this]{ m_replayTools=false; });
         m_building = 1;
-        toggle("Safe Noclip", 45.f, &noclip);
-        toggle("Auto Clicker", 12.f, &autoclick);
+        toggle("Safe Noclip", 0.f, 45.f, 300.f, &noclip);
+        toggle("Auto Clicker", 0.f, 12.f, 300.f, &autoclick);
         m_speed = button("", 0.f, -21.f, 300.f, [] {
             speed = speed == 1.f ? .75f : speed == .75f ? .5f : speed == .5f ? .25f : speed == .25f ? 2.f : 1.f;
         });
@@ -558,28 +771,47 @@ class NicoPopup : public Popup {
         });
 
         m_building = 2;
-        m_theme = button("", 0.f, 45.f, 300.f, [] {
+        m_theme = button("", -77.f, 53.f, 150.f, [] {
             Mod::get()->setSavedValue<int>("theme", (themeIndex() + 1) % 26);
+            customTheme = false;
         });
-        m_size = button("", 0.f, 12.f, 300.f, [] {
+        m_wallBtn = button("", 77.f, 53.f, 150.f, [] {
+            Mod::get()->setSavedValue<int>("wallpaper", (wallIndex() + 1) % 4);
+        });
+        m_size = button("", -77.f, 24.f, 150.f, [] {
             Mod::get()->setSavedValue<int>("button-size", (Mod::get()->getSavedValue<int>("button-size", 1) + 1) % 3);
+            toast("Button changes show next time you pause");
         });
-        toggle("Animated theme effects", -21.f, &animateArt);
-        button("Reset settings", 0.f, -54.f, 300.f, [] {
+        m_alphaBtn = button("", 77.f, 24.f, 150.f, [] {
+            int a = Mod::get()->getSavedValue<int>("button-alpha", 100);
+            Mod::get()->setSavedValue<int>("button-alpha", a <= 40 ? 100 : a - 20);
+            toast("Button changes show next time you pause");
+        });
+        toggle("Animated theme effects", 0.f, -5.f, 300.f, &animateArt);
+        toggle("Auto load this level's macro", 0.f, -34.f, 300.f, &autoLoad);
+        toggle("Auto save completed recordings", 0.f, -63.f, 300.f, &autoSave);
+        button("Reset settings", 0.f, -92.f, 300.f, [] {
             Mod::get()->setSavedValue<int>("theme", 0);
+            Mod::get()->setSavedValue<int>("wallpaper", 1);
             Mod::get()->setSavedValue<int>("button-size", 1);
+            Mod::get()->setSavedValue<int>("button-alpha", 100);
             Mod::get()->setSavedValue<double>("button-x", -1.0);
             speed = 1.f;
-            noclip = autoclick = autoSave = false;
-            showTPS = showFPS = false; showHud = true; clickPeriod = 20;
+            noclip = autoclick = autoSave = autoLoad = customTheme = false;
+            showTPS = showFPS = showPercent = showCPS = showAttempts = showHits = showClicks = false;
+            showHud = animateArt = true; clickPeriod = 20;
             toast("Settings reset");
         });
-        toggle("Auto save completed recordings", -87.f, &autoSave);
 
         m_building = 3;
-        toggle("Replay HUD", 45.f, &showHud);
-        toggle("TPS counter", 12.f, &showTPS);
-        toggle("FPS counter", -21.f, &showFPS);
+        toggle("Replay HUD", -77.f, 45.f, 150.f, &showHud);
+        toggle("Percent", 77.f, 45.f, 150.f, &showPercent);
+        toggle("TPS counter", -77.f, 14.f, 150.f, &showTPS);
+        toggle("FPS counter", 77.f, 14.f, 150.f, &showFPS);
+        toggle("Clicks per sec", -77.f, -17.f, 150.f, &showCPS);
+        toggle("Attempts", 77.f, -17.f, 150.f, &showAttempts);
+        toggle("Noclip hits", -77.f, -48.f, 150.f, &showHits);
+        toggle("Click dot", 77.f, -48.f, 150.f, &showClicks);
         m_building = 4;
         m_search = TextInput::create(280.f, "Search special features", "chatFont.fnt");
         m_mainLayer->addChildAtPosition(m_search, Anchor::Center, {0.f, 60.f});
@@ -606,6 +838,13 @@ class NicoPopup : public Popup {
         feature("Replay HUD", 80.f, -76.f, []{ showHud = !showHud; });
         feature("Random theme", -80.f, -76.f, []{ static std::mt19937 rng(std::random_device{}()); customTheme=false; Mod::get()->setSavedValue<int>("theme", std::uniform_int_distribution<int>(0,25)(rng)); });
         feature("Reset window", 80.f, -76.f, [this]{ m_mainLayer->setScale(1.f); m_mainLayer->setPosition(CCPoint{CCDirector::get()->getWinSize().width/2.f, CCDirector::get()->getWinSize().height/2.f}); });
+        feature("Macro stats", -80.f, -76.f, []{
+            auto names = readNames();
+            int stars = static_cast<int>(std::count_if(names.begin(), names.end(), isStarred));
+            int clicks = static_cast<int>(std::count_if(inputs.begin(), inputs.end(), [](Input const& i) { return i.down; }));
+            FLAlertLayer::create("Nico stats", fmt::format("Saved macros: {}\nStarred: {}\nLoaded clicks: {}\nLoaded length: {}",
+                names.size(), stars, clicks, duration(inputs.empty() ? 0 : inputs.back().frame)), "OK")->show();
+        });
         button("Previous", -125.f, -91.f, 90.f, [this]{ if(m_specialPage) --m_specialPage; });
         button("Next", 125.f, -91.f, 90.f, [this]{ ++m_specialPage; });
         m_perf = text("", 0.f, -108.f);
@@ -629,6 +868,11 @@ public:
         if(m_editInfo) {
             if(inputs.empty()) m_editInfo->setString("No inputs loaded");
             else { m_editIndex=std::min(m_editIndex,inputs.size()-1); auto const& in=inputs[m_editIndex]; m_editInfo->setString(fmt::format("Input {}/{} | Frame {} | {}",m_editIndex+1,inputs.size(),in.frame,in.down?"Press":"Release").c_str()); }
+        }
+        if (m_info) {
+            auto const& run = bestRun();
+            int clicks = static_cast<int>(std::count_if(run.begin(), run.end(), [](Input const& i) { return i.down; }));
+            m_info->setString(fmt::format("{} clicks | {}", clicks, duration(run.empty() ? 0 : run.back().frame)).c_str());
         }
         size_t match=0;
         for (auto const& [node, name] : m_features) {
@@ -671,13 +915,20 @@ class DragButton : public CCLayer {
         m_radius = size == 0 ? 17.f : size == 2 ? 28.f : 22.f;
         m_icon = CCNode::create();
         auto color = accent();
+        float alpha = buttonAlpha();
         auto circle = CCDrawNode::create();
-        circle->drawDot({0.f, 0.f}, m_radius, {color.r/255.f,color.g/255.f,color.b/255.f,1.f});
-        circle->drawDot({0.f, 0.f}, m_radius - 2.f, {.04f,.06f,.10f,1.f});
+        circle->drawDot({0.f, 0.f}, m_radius, {color.r/255.f,color.g/255.f,color.b/255.f,alpha});
+        circle->drawDot({0.f, 0.f}, m_radius - 2.f, {.04f,.06f,.10f,alpha});
         m_icon->addChild(circle);
-        auto letter = CCLabelBMFont::create("N", "bigFont.fnt");
-        letter->setScale(m_radius / 25.f);
-        m_icon->addChild(letter);
+        if (auto face = CCSprite::create("nb-mascot.png"_spr)) {
+            face->setScale(m_radius * 1.6f / face->getContentSize().width);
+            face->setOpacity(static_cast<GLubyte>(alpha * 255));
+            m_icon->addChild(face);
+        } else {
+            auto letter = CCLabelBMFont::create("N", "bigFont.fnt");
+            letter->setScale(m_radius / 25.f);
+            m_icon->addChild(letter);
+        }
         auto win = CCDirector::get()->getWinSize();
         auto x = static_cast<float>(Mod::get()->getSavedValue<double>("button-x", -1.0));
         auto y = static_cast<float>(Mod::get()->getSavedValue<double>("button-y", -1.0));

@@ -1,9 +1,12 @@
 {
   "geode": "6.0.0",
   "gd": { "win": "2.2091", "android": "2.2091" },
-  "version": "v1.0.0",
+  "version": "v1.1.0",
   "id": "nico.nicobot",
   "name": "Nico Bot",
   "developer": "Nico",
+  "resources": {
+    "sprites": ["nb-*.png"]
+  },
   "description": "A blue replay bot. Open it from the pause menu."
 }
