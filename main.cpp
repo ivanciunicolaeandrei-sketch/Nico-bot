@@ -18,6 +18,10 @@ static int current = 0, clickTick = 0;
 static bool injecting = false, noclip = false, autoclick = false;
 static float speed = 1.f;
 static bool showHud = true;
+static bool showTPS = false, showFPS = false;
+static float measuredTPS = 0.f, measuredFPS = 0.f, sampleTime = 0.f;
+static int ticks = 0, frames = 0;
+static int clickPeriod = 20;
 static std::string levelName = "macro";
 
 static bool assisted() {
@@ -34,6 +38,7 @@ class $modify(GJBaseGameLayer) {
 
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         if (auto pl = PlayLayer::get()) {
+            if (!isHalfTick) ++ticks;
             current = m_gameState.m_currentProgress;
             if (pl->m_level) levelName = pl->m_level->m_levelName;
             // no saved progress once the bot or a cheat has helped
@@ -47,8 +52,8 @@ class $modify(GJBaseGameLayer) {
                 injecting = false;
             } else if (autoclick && !isHalfTick) {
                 ++clickTick;
-                if (clickTick % 20 == 1) this->handleButton(true, 1, true);
-                if (clickTick % 20 == 11) this->handleButton(false, 1, true);
+                if (clickTick % clickPeriod == 1) this->handleButton(true, 1, true);
+                if (clickTick % clickPeriod == 11) this->handleButton(false, 1, true);
             }
         }
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
@@ -94,7 +99,14 @@ class $modify(CCScheduler) {
     void update(float dt) {
         CCScheduler::update(PlayLayer::get() ? dt * speed : dt);
         auto pl = PlayLayer::get();
-        if (!pl) return;
+        if (!pl) { sampleTime = 0; ticks = frames = 0; return; }
+        ++frames;
+        sampleTime += dt;
+        if (sampleTime >= .5f) {
+            measuredTPS = ticks / sampleTime;
+            measuredFPS = frames / sampleTime;
+            sampleTime = 0; ticks = frames = 0;
+        }
         auto hud = static_cast<CCLabelBMFont*>(pl->getChildByID("hud"_spr));
         if (!hud) {
             hud = CCLabelBMFont::create(" ", "chatFont.fnt");
@@ -102,9 +114,13 @@ class $modify(CCScheduler) {
             hud->setPosition({CCDirector::get()->getWinSize().width / 2, 12.f});
             pl->addChild(hud, 1000);
         }
-        hud->setVisible(showHud && mode != Mode::Off);
-        if (mode != Mode::Off)
-            hud->setString(fmt::format("{}  inputs {}  frame {}", mode == Mode::Record ? "REC" : "PLAY", inputs.size(), current).c_str());
+        std::string info;
+        if (showHud && mode != Mode::Off)
+            info = fmt::format("{}  inputs {}  frame {}", mode == Mode::Record ? "REC" : "PLAY", inputs.size(), current);
+        if (showTPS) info += fmt::format("  TPS: {:.0f}", measuredTPS);
+        if (showFPS) info += fmt::format("  FPS: {:.0f}", measuredFPS);
+        hud->setVisible(!info.empty());
+        hud->setString(info.c_str());
     }
 };
 
@@ -215,15 +231,20 @@ static void renameMacro(std::string const& to) {
 static bool menuOpen = false;
 static int tab = 0;
 
+static int themeIndex() { return std::clamp(Mod::get()->getSavedValue<int>("theme", 0), 0, 7); }
+static ccColor3B panelColor() {
+    static ccColor3B const colors[] = {{9,18,29},{10,18,38},{23,13,35},{9,28,23},{18,12,42},{42,30,12},{40,9,15},{31,15,43}};
+    return colors[themeIndex()];
+}
 static ccColor3B accent() {
-    static ccColor3B const colors[] = {{0, 175, 230}, {40, 120, 255}, {145, 90, 255}, {30, 180, 125}};
-    return colors[Mod::get()->getSavedValue<int>("theme", 0) % 4];
+    static ccColor3B const colors[] = {{0, 175, 230}, {40, 120, 255}, {145, 90, 255}, {30, 180, 125}, {123, 120, 255}, {255, 197, 65}, {240, 48, 65}, {200, 125, 255}};
+    return colors[themeIndex()];
 }
 
 static CCScale9Sprite* box(float w, float h, ccColor3B color) {
     auto bg = CCScale9Sprite::create("square02b_001.png", {0, 0, 80, 80});
-    bg->setContentSize({w * 4.f, h * 4.f});
-    bg->setScale(.25f);
+    bg->setContentSize({w * 2.f, h * 2.f});
+    bg->setScale(.5f);
     bg->setColor(color);
     bg->setPosition({w / 2, h / 2});
     return bg;
@@ -235,7 +256,9 @@ class NicoPopup : public Popup {
     TextInput* m_name = nullptr;
     CCLabelBMFont* m_stats = nullptr;
     Btn m_record{}, m_replay{}, m_speed{}, m_theme{}, m_size{};
-    Btn m_selector{};
+    Btn m_selector{}, m_clickRate{};
+    bool m_wasSelecting = false;
+    int m_previousTab = -1;
     bool m_selecting = false;
     std::array<Btn, 4> m_tabs{};
     std::array<Btn, 5> m_rows{};
@@ -253,8 +276,9 @@ class NicoPopup : public Popup {
         auto edge = box(w + 2.f, 27.f, accent());
         edge->setPosition({w / 2, 12.5f});
         edge->setOpacity(0);
-        node->addChild(edge);
+        // No decorative border.
         auto bg = box(w, 25.f, {24, 27, 36});
+        bg->setOpacity(65);
         node->addChild(bg);
         auto label = CCLabelBMFont::create(text, "chatFont.fnt");
         label->setPosition({w / 2, 13.f});
@@ -286,7 +310,8 @@ class NicoPopup : public Popup {
     void set(Btn const& b, std::string const& text, bool on) {
         b.label->setString(text.c_str());
         b.label->limitLabelWidth(b.item->getContentSize().width - 10.f, .7f, .1f);
-        b.bg->setColor(on ? accent() : ccColor3B{24, 27, 36});
+        b.bg->setColor(on ? accent() : panelColor());
+        b.bg->setOpacity(on ? 180 : 85);
     }
 
     CCLabelBMFont* text(char const* value, float x, float y) {
@@ -308,13 +333,32 @@ class NicoPopup : public Popup {
         for (auto const& [node, page] : m_paged) node->setVisible(page == tab);
         char const* titles[] = {"Replay", "Assist", "Settings", "Visuals"};
         set(m_selector, titles[tab], false);
-        for (int i = 0; i < 4; ++i) { set(m_tabs[i], titles[i], tab == i); m_tabs[i].item->setVisible(m_selecting); }
+        for (int i = 0; i < 4; ++i) {
+            set(m_tabs[i], titles[i], tab == i);
+            auto item = m_tabs[i].item;
+            item->setVisible(m_selecting);
+            if (m_selecting && !m_wasSelecting) {
+                item->stopAllActions(); item->setScale(.65f);
+                item->runAction(CCEaseBackOut::create(CCScaleTo::create(.24f + i * .04f, 1.f)));
+            }
+        }
+        if (!m_selecting && (m_wasSelecting || m_previousTab != tab)) {
+            for (auto const& [node, page] : m_paged) if (page == tab) {
+                if (auto item = typeinfo_cast<CCMenuItemSpriteExtra*>(node)) {
+                    item->stopAllActions(); item->setScale(.88f);
+                    item->runAction(CCEaseBackOut::create(CCScaleTo::create(.22f, 1.f)));
+                }
+            }
+        }
+        m_wasSelecting = m_selecting; m_previousTab = tab;
+        m_bgSprite->setColor(panelColor());
+        set(m_clickRate, fmt::format("Auto click interval: {} ticks", clickPeriod), false);
         if (m_selecting) for (auto const& [node, page] : m_paged) node->setVisible(false);
         set(m_record, "Record", mode == Mode::Record);
         set(m_replay, mode == Mode::Replay ? "[X] Replay" : "[ ] Replay", mode == Mode::Replay);
         set(m_speed, fmt::format("Speed: {}x", speed), speed != 1.f);
-        char const* themes[] = {"Cyan", "Blue", "Purple", "Green"};
-        set(m_theme, fmt::format("Theme: {}", themes[Mod::get()->getSavedValue<int>("theme", 0) % 4]), false);
+        char const* themes[] = {"Cyan", "Blue", "Purple", "Green", "Galaxy", "Golden", "Bloodbath", "Amethyst"};
+        set(m_theme, fmt::format("Theme: {}", themes[themeIndex()]), false);
         char const* sizes[] = {"Small", "Medium", "Large"};
         set(m_size, fmt::format("Button size: {}", sizes[Mod::get()->getSavedValue<int>("button-size", 1) % 3]), false);
         for (auto const& sw : m_switches) {
@@ -337,14 +381,6 @@ class NicoPopup : public Popup {
         if (!Popup::init(430.f, 270.f, "square02b_001.png", {0, 0, 80, 80})) return false;
         menuOpen = true;
         m_bgSprite->setColor({6, 12, 28});
-        auto glow = box(435.f, 275.f, accent());
-        glow->setPosition(m_bgSprite->getPosition());
-        glow->setOpacity(150);
-        m_mainLayer->addChild(glow, -2);
-        card(-140.f, -20.f, 138.f, 194.f, 0);
-        card(68.f, -20.f, 264.f, 194.f, 0);
-        card(0.f, -25.f, 334.f, 192.f, 1);
-        card(0.f, -25.f, 334.f, 192.f, 2);
         text("NICO BOT", 0.f, 118.f)->setScale(1.f);
         m_selector = button("Replay", 145.f, 90.f, 100.f, [this] { m_selecting = !m_selecting; });
         for (int i = 0; i < 4; ++i)
@@ -400,11 +436,12 @@ class NicoPopup : public Popup {
         m_speed = button("", 0.f, -21.f, 300.f, [] {
             speed = speed == 1.f ? .75f : speed == .75f ? .5f : speed == .5f ? .25f : speed == .25f ? 2.f : 1.f;
         });
-        text("Helped runs do not save progress", 0.f, -65.f);
+        m_clickRate = button("", 0.f, -54.f, 300.f, [] { clickPeriod = clickPeriod == 20 ? 10 : clickPeriod == 10 ? 40 : 20; });
+        text("Helped runs do not save progress", 0.f, -90.f);
 
         m_building = 2;
         m_theme = button("", 0.f, 45.f, 300.f, [] {
-            Mod::get()->setSavedValue<int>("theme", (Mod::get()->getSavedValue<int>("theme", 0) + 1) % 4);
+            Mod::get()->setSavedValue<int>("theme", (themeIndex() + 1) % 8);
         });
         m_size = button("", 0.f, 12.f, 300.f, [] {
             Mod::get()->setSavedValue<int>("button-size", (Mod::get()->getSavedValue<int>("button-size", 1) + 1) % 3);
@@ -419,13 +456,16 @@ class NicoPopup : public Popup {
             Mod::get()->setSavedValue<double>("button-x", -1.0);
             speed = 1.f;
             noclip = autoclick = false;
+            showTPS = showFPS = false; showHud = true; clickPeriod = 20;
             toast("Settings reset");
         });
         text("Pause again to see button changes", 0.f, -90.f);
 
         m_building = 3;
         toggle("Replay HUD", 45.f, &showHud);
-        text("Show recording and replay statistics", 0.f, 5.f);
+        toggle("TPS counter", 12.f, &showTPS);
+        toggle("FPS counter", -21.f, &showFPS);
+        text("Live command ticks and scheduler updates", 0.f, -65.f);
         m_building = -1;
         this->refresh();
         m_mainLayer->setScale(.85f);
