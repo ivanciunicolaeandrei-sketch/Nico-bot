@@ -11,6 +11,8 @@
 #include <cmath>
 #include <cctype>
 #include <random>
+#include <cstring>
+#include <cstdint>
 
 using namespace geode::prelude;
 
@@ -443,6 +445,92 @@ static std::string serialize(std::vector<Input> const& run) {
         data += fmt::format("{} {} {} {}\n", i.frame, i.button, int(i.p1), int(i.down));
     return data;
 }
+
+ // GDR MessagePack reader: bounded recursion and container lengths.
+struct GdrReader {
+    std::string const& data;
+    size_t pos = 0;
+    bool ok = true;
+    uint64_t take(unsigned n) {
+        uint64_t v = 0;
+        if (n > data.size() - pos) { ok = false; return 0; }
+        while (n--) v = (v << 8) | static_cast<unsigned char>(data[pos++]);
+        return v;
+    }
+    std::string str(unsigned n) {
+        if (n > data.size() - pos) { ok = false; return {}; }
+        auto v = data.substr(pos, n); pos += n; return v;
+    }
+    matjson::Value read(unsigned depth = 0) {
+        if (!ok || depth > 32) { ok = false; return nullptr; }
+        auto c = take(1);
+        if (c <= 127) return static_cast<int>(c);
+        if (c >= 224) return static_cast<int>(c) - 256;
+        if ((c & 224) == 160) return str(c & 31);
+        if (c == 192) return nullptr;
+        if (c == 194 || c == 195) return c == 195;
+        if (c >= 204 && c <= 207) {
+            auto v = take(1u << (c - 204));
+            return static_cast<double>(v);
+        }
+        if (c >= 208 && c <= 211) {
+            unsigned n = 1u << (c - 208);
+            auto v = take(n);
+            double d = static_cast<double>(v);
+            if (v >> (n * 8 - 1)) d -= std::ldexp(1.0, n * 8);
+            return d;
+        }
+        if (c == 202) {
+            uint32_t bits = static_cast<uint32_t>(take(4)); float f;
+            std::memcpy(&f, &bits, 4); return static_cast<double>(f);
+        }
+        if (c == 203) {
+            uint64_t bits = take(8); double d;
+            std::memcpy(&d, &bits, 8); return d;
+        }
+        if (c >= 217 && c <= 219) return str(static_cast<unsigned>(take(1u << (c - 217))));
+        bool map = (c & 240) == 128 || c == 222 || c == 223;
+        bool arr = (c & 240) == 144 || c == 220 || c == 221;
+        if (!map && !arr) { ok = false; return nullptr; }
+        auto n = c < 160 ? c & 15 : take((c == 220 || c == 222) ? 2 : 4);
+        if (n > 200000 || n > data.size() - pos) { ok = false; return nullptr; }
+        auto result = map ? matjson::Value::object() : matjson::Value::array();
+        for (uint64_t j = 0; j < n && ok; ++j) {
+            if (map) {
+                auto key = read(depth + 1).asString();
+                if (key.isErr()) { ok = false; break; }
+                result[key.unwrap()] = read(depth + 1);
+            } else result.push(read(depth + 1));
+        }
+        return result;
+    }
+};
+static bool parseGdr(std::string const& data, std::vector<Input>& out, int& rate) {
+    GdrReader reader{data};
+    auto root = reader.read();
+    if (!reader.ok || reader.pos != data.size()) return false;
+    auto rows = root["inputs"].asArray();
+    if (rows.isErr()) return false;
+    auto hz = root["framerate"].asDouble();
+    if (hz.isErr()) return false;
+    auto f = hz.unwrap();
+    if (!std::isfinite(f) || f < 240 || f > 960 || std::floor(f) != f) return false;
+    std::vector<Input> decoded;
+    for (auto const& row : rows.unwrap()) {
+        auto frame = row["frame"].asDouble();
+        auto button = row["btn"].asDouble();
+        auto p2 = row["2p"].asBool();
+        auto down = row["down"].asBool();
+        if (frame.isErr() || button.isErr() || p2.isErr() || down.isErr()) return false;
+        auto x = frame.unwrap(), b = button.unwrap();
+        if (!std::isfinite(x) || x < 0 || x > 2147483647 || std::floor(x) != x ||
+            !std::isfinite(b) || b < 1 || b > 3 || std::floor(b) != b || decoded.size() >= 200000) return false;
+        decoded.push_back({static_cast<int>(x), static_cast<int>(b), !p2.unwrap(), down.unwrap()});
+    }
+    if (decoded.empty()) return false;
+    out = std::move(decoded); rate = static_cast<int>(f); return true;
+}
+
 static bool parse(std::string const& text, std::vector<Input>& out, int& rate) {
     std::istringstream in(text);
     rate = 240;
@@ -770,13 +858,16 @@ class NicoPopup : public Popup {
             auto data = body.unwrap();
             std::vector<Input> run;
             int rate = 240;
-            if (data.size() > 16000000 || !parse(data, run, rate) || run.empty() || !hasPress(run) || !std::is_sorted(run.begin(), run.end(), [](auto const& a, auto const& b) { return a.frame < b.frame; })) {
+            if (data.size() > 16000000 || !parseGdr(data, run, rate) && (run.clear(), !parse(data, run, rate)) || run.empty() || !hasPress(run) || !std::is_sorted(run.begin(), run.end(), [](auto const& a, auto const& b) { return a.frame < b.frame; })) {
                 m_onlineStatus->setString("Unsupported macro format"); return;
             }
             auto base = clean(item.title.substr(0, 80));
             auto name = base;
             for (int n = 2; std::filesystem::exists(std::filesystem::path(std::string(macroPath(name).string()))); ++n) name = base + "-" + std::to_string(n);
-            if (utils::file::writeString(macroPath(name), data).isErr()) { m_onlineStatus->setString("Save failed"); return; }
+            std::ostringstream converted;
+            converted << "tps " << rate << "\n";
+            for (auto const& input : run) converted << input.frame << " " << input.button << " " << input.p1 << " " << input.down << "\n";
+            if (utils::file::writeString(macroPath(name), converted.str()).isErr()) { m_onlineStatus->setString("Save failed"); return; }
             remember(name);
             if (mode == Mode::Off) load(name);
             m_onlineStatus->setString("Downloaded to Replay vault");
