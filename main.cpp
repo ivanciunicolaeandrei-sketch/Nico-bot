@@ -720,7 +720,7 @@ class NicoPopup : public Popup {
             }
             auto base = clean(item.title.substr(0, 80));
             auto name = base;
-            for (int n = 2; std::filesystem::exists(macroPath(name)); ++n) name = base + "-" + std::to_string(n);
+            for (int n = 2; std::filesystem::exists(std::filesystem::path(std::string(macroPath(name).string()))); ++n) name = base + "-" + std::to_string(n);
             if (utils::file::writeString(macroPath(name), data).isErr()) { m_onlineStatus->setString("Save failed"); return; }
             remember(name);
             if (mode == Mode::Off) load(name);
