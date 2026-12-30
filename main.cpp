@@ -907,7 +907,8 @@ class NicoPopup : public Popup {
         m_record = button("Record", 8.f, 22.f, 112.f, [this] {
             if (mode == Mode::Record) { stopRecording(); return; }
             inputs.clear(); lastRun.clear(); nextInput = 0;
-            macroTps = tps;
+            tps = macroTps = 240;
+            stepper = false;
             m_name->setString(clean(levelName));
             mode = Mode::Record;
             this->restartLevel();
@@ -920,7 +921,6 @@ class NicoPopup : public Popup {
             if (mode == Mode::Record) stopRecording();
             if (mode == Mode::Replay) { mode = Mode::Off; return; }
             if (inputs.empty()) return toast("Load or record a macro first");
-            tps = macroTps;
             nextInput = 0;
             mode = Mode::Replay;
             if (auto pl = PlayLayer::get()) pl->m_isTestMode = true;
@@ -967,6 +967,7 @@ class NicoPopup : public Popup {
         button("Paste macro", 0.f, -38.f, 100.f, [] { pasteMacro(); });
         button("Duplicate", 105.f, -38.f, 100.f, [] { if (mode == Mode::Off) save(clean(levelName) + "-copy"); });
         button("Resume rec", -105.f, -68.f, 100.f, [] {
+            if (mode != Mode::Off || macroTps != 240) return toast("Resume requires an idle 240 TPS macro");
             std::erase_if(inputs, [](Input const& i) { return i.frame >= current; });
             closeHeld(current);
             tps = macroTps;
@@ -1002,6 +1003,22 @@ class NicoPopup : public Popup {
             }
         });
         button("Frame -10", -105.f, -38.f, 100.f, [this] { shiftInput(m_editIndex, -10); });
+        button("Fix Macro", 0.f, -68.f, 300.f, [] {
+            if (mode != Mode::Off || inputs.empty()) return toast("Stop and load a macro first");
+            cleared = inputs;
+            auto backup = freeName(clean(levelName) + "-before-fix");
+            if (utils::file::writeString(macroPath(backup), serialize(inputs)).isErr()) return toast("Backup failed");
+            remember(backup);
+            auto before = inputs.size();
+            std::erase_if(inputs, [](Input const& i) { return i.frame < 0 || i.button < 1 || i.button > 3; });
+            std::stable_sort(inputs.begin(), inputs.end(), [](Input const& a, Input const& b) { return a.frame < b.frame; });
+            bool heldButtons[2][4] = {};
+            std::erase_if(inputs, [&](Input const& i) { auto& state = heldButtons[i.p1][i.button]; if (state == i.down) return true; state = i.down; return false; });
+            auto removed = before - inputs.size();
+            if (!inputs.empty()) closeHeld(inputs.back().frame);
+            lastRun.clear(); nextInput = 0;
+            toast(fmt::format("Fixed: {} removed; backup saved", removed));
+        });
         button("Frame +10", 0.f, -38.f, 100.f, [this] { shiftInput(m_editIndex, 10); });
         button("Undo", 105.f, -38.f, 100.f, [] {
             if (mode == Mode::Off && !cleared.empty()) { inputs.swap(cleared); lastRun.clear(); nextInput = 0; }
