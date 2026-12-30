@@ -19,27 +19,25 @@ static std::string selected;
 static size_t nextInput = 0;
 static int current = 0, clickTick = 0;
 static bool injecting = false, noclip = false, autoclick = false;
-static bool inputBuffer = false, autoSave = false, animateArt = true;
-static std::vector<Input> pending;
+static bool autoSave = false, animateArt = true;
 static void save(std::string const& name);
 static std::string clean(std::string name);
 static float speed = 1.f;
 static bool showHud = true;
-static bool showTPS = false, showFPS = false, showInputs = false, showFrame = false;
+static bool showTPS = false, showFPS = false;
 static float measuredTPS = 0.f, measuredFPS = 0.f, sampleTime = 0.f;
 static int ticks = 0, frames = 0;
 static int clickPeriod = 20;
 static std::string levelName = "macro";
 
 static bool assisted() {
-    return mode == Mode::Replay || noclip || autoclick || speed != 1.f || inputBuffer;
+    return mode == Mode::Replay || noclip || autoclick || speed != 1.f;
 }
 
 class $modify(GJBaseGameLayer) {
     void handleButton(bool down, int button, bool p1) {
         bool playing = PlayLayer::get();
         if (playing && mode == Mode::Replay && !injecting) return;
-        if (playing && inputBuffer && !injecting && mode != Mode::Replay) { pending.push_back({current, button, p1, down}); return; }
         GJBaseGameLayer::handleButton(down, button, p1);
         if (playing && mode == Mode::Record) inputs.push_back({current, button, p1, down});
     }
@@ -51,10 +49,6 @@ class $modify(GJBaseGameLayer) {
             if (pl->m_level) levelName = pl->m_level->m_levelName;
             // no saved progress once the bot or a cheat has helped
             if (assisted()) pl->m_isTestMode = true;
-            if (!isHalfTick && !pending.empty()) {
-                auto queued = std::move(pending); pending.clear();
-                if (mode != Mode::Replay && inputBuffer) { injecting = true; for (auto const& in : queued) this->handleButton(in.down, in.button, in.p1); injecting = false; }
-            }
             if (mode == Mode::Replay) {
                 injecting = true;
                 while (nextInput < inputs.size() && inputs[nextInput].frame <= current) {
@@ -74,7 +68,6 @@ class $modify(GJBaseGameLayer) {
 
 class $modify(PlayLayer) {
     void resetLevel() {
-        pending.clear();
         if (mode == Mode::Replay) {
             injecting = true;
             this->handleButton(false, 1, true);
@@ -130,11 +123,9 @@ class $modify(CCScheduler) {
         }
         std::string info;
         if (showHud && mode != Mode::Off)
-            info = fmt::format("{}  inputs {}  frame {}", mode == Mode::Record ? "REC" : "PLAY", inputs.size(), current);
+            info = mode == Mode::Record ? "REC" : "PLAY";
         if (showTPS) info += fmt::format("  TPS: {:.0f}", measuredTPS);
         if (showFPS) info += fmt::format("  FPS: {:.0f}", measuredFPS);
-        if (showInputs) info += fmt::format("  Inputs: {}", inputs.size());
-        if (showFrame) info += fmt::format("  Frame: {}", current);
         hud->setVisible(!info.empty());
         hud->setString(info.c_str());
     }
@@ -337,7 +328,6 @@ class NicoPopup : public Popup {
     CCLabelBMFont* m_perf = nullptr;
     std::vector<std::pair<CCNode*, std::string>> m_features;
     TextInput* m_name = nullptr;
-    CCLabelBMFont* m_stats = nullptr;
     Btn m_record{}, m_replay{}, m_speed{}, m_theme{}, m_size{};
     Btn m_selector{}, m_clickRate{};
     bool m_wasSelecting = false;
@@ -352,6 +342,16 @@ class NicoPopup : public Popup {
     size_t m_page = 0;
     size_t m_specialPage = 0;
     bool m_replayTools = false;
+    int m_visionCycles = 0;
+    bool m_visionUnlocked = false;
+    void selectTab(int next) {
+        if (!m_visionUnlocked && next != tab) {
+            if (tab == 0 && next == 1) {
+                if (++m_visionCycles >= 20) m_visionUnlocked = true;
+            } else if (!(tab == 1 && next == 0)) m_visionCycles = 0;
+        }
+        tab = next; m_selecting = false;
+    }
     size_t m_editIndex = 0;
     CCLabelBMFont* m_editInfo = nullptr;
     std::string m_armed;
@@ -429,7 +429,7 @@ class NicoPopup : public Popup {
 
     void refresh() {
         for(auto const& b : m_controls) paint(b,false);
-        for (auto const& [node, page] : m_paged) node->setVisible(page == tab || (page == 5 && tab == 0 && m_replayTools) || (page == 6 && tab == 0));
+        for (auto const& [node, page] : m_paged) node->setVisible(page == tab || (page == 5 && tab == 0 && m_replayTools) || (page == 6 && tab == 0) || (page == 7 && tab == 1 && m_visionUnlocked));
         char const* titles[] = {"01 Replay", "02 Assist", "03 Setup", "04 Visuals", "05 special:3"};
         set(m_selector, titles[tab], false);
         m_selector.item->setVisible(false);
@@ -475,7 +475,6 @@ class NicoPopup : public Popup {
             if (has) set(m_rows[i], m_names[n], m_names[n] == picked);
         }
         if (tab == 0 && m_replayTools) { for (auto const& [node, page] : m_paged) if (page == 0) node->setVisible(false); }
-        m_stats->setString(fmt::format("Inputs: {}   Frame: {}", inputs.size(), current).c_str());
     }
 
     bool init() {
@@ -487,9 +486,9 @@ class NicoPopup : public Popup {
         art->setZOrder(-1);
         text("NICO // NOVA", -120.f, 116.f)->setScale(1.f);
         text("Created by: nicolaegg/orbitplayer", 0.f, -122.f)->setScale(.45f);
-        m_selector = button("Replay", 150.f, 115.f, 100.f, [this] { tab = (tab + 1) % 5; });
+        m_selector = button("Replay", 150.f, 115.f, 100.f, [this] { selectTab((tab + 1) % 5); });
         for (int i = 0; i < 5; ++i)
-            m_tabs[i] = button("", -164.f + 82.f * i, 87.f, 78.f, [this, i] { tab = i; m_selecting = false; });
+            m_tabs[i] = button("", -164.f + 82.f * i, 87.f, 78.f, [this, i] { selectTab(i); });
 
         m_building = 0;
         text("01 / VAULT", -140.f, 62.f);
@@ -522,7 +521,6 @@ class NicoPopup : public Popup {
             lastRun.clear();
             nextInput = 0;
         });
-        m_stats = text("", 68.f, -40.f);
         button("Rename", 20.f, -72.f, 90.f, [this] { renameMacro(clean(m_name->getString())); });
         button("Delete", 116.f, -72.f, 90.f, [this] {
             if (selected.empty()) return toast("Tap a macro in the list first");
@@ -554,7 +552,10 @@ class NicoPopup : public Popup {
             speed = speed == 1.f ? .75f : speed == .75f ? .5f : speed == .5f ? .25f : speed == .25f ? 2.f : 1.f;
         });
         m_clickRate = button("", 0.f, -54.f, 300.f, [] { clickPeriod = clickPeriod == 20 ? 10 : clickPeriod == 10 ? 40 : 20; });
-        toggle("Input buffer (next tick)", -87.f, &inputBuffer);
+        m_building = 7;
+        button("Vision Bot (preview)", 0.f, -87.f, 300.f, [] {
+            toast("Vision solver is not implemented yet");
+        });
 
         m_building = 2;
         m_theme = button("", 0.f, 45.f, 300.f, [] {
@@ -569,7 +570,7 @@ class NicoPopup : public Popup {
             Mod::get()->setSavedValue<int>("button-size", 1);
             Mod::get()->setSavedValue<double>("button-x", -1.0);
             speed = 1.f;
-            noclip = autoclick = inputBuffer = autoSave = false; pending.clear();
+            noclip = autoclick = autoSave = false;
             showTPS = showFPS = false; showHud = true; clickPeriod = 20;
             toast("Settings reset");
         });
@@ -579,8 +580,6 @@ class NicoPopup : public Popup {
         toggle("Replay HUD", 45.f, &showHud);
         toggle("TPS counter", 12.f, &showTPS);
         toggle("FPS counter", -21.f, &showFPS);
-        toggle("Input counter", -54.f, &showInputs);
-        toggle("Frame counter", -87.f, &showFrame);
         m_building = 4;
         m_search = TextInput::create(280.f, "Search special features", "chatFont.fnt");
         m_mainLayer->addChildAtPosition(m_search, Anchor::Center, {0.f, 60.f});
@@ -645,7 +644,7 @@ public:
         }
         if(m_specialPage && m_specialPage*6>=match) m_specialPage=0;
         m_perf->setVisible(tab == 4 && !m_selecting && performance);
-        m_perf->setString(fmt::format("FPS: {:.1f} | TPS: {:.1f} | Inputs: {}", measuredFPS, measuredTPS, inputs.size()).c_str());
+        m_perf->setString(fmt::format("FPS: {:.1f} | TPS: {:.1f}", measuredFPS, measuredTPS).c_str());
     }
     ~NicoPopup() override { menuOpen = false; }
 
