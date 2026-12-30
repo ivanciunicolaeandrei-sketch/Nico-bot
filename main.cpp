@@ -583,15 +583,15 @@ $on_mod(Loaded) {
 static int wallIndex() { return std::clamp(Mod::get()->getSavedValue<int>("wallpaper", 1), 0, 3); }
 static float buttonAlpha() { return std::clamp(Mod::get()->getSavedValue<int>("button-alpha", 100), 40, 100) / 100.f; }
 
-static int themeIndex() { return std::clamp(Mod::get()->getSavedValue<int>("theme", 0), 0, 25); }
+static int themeIndex() { return std::clamp(Mod::get()->getSavedValue<int>("theme", 0), 0, 31); }
 static ccColor3B panelColor() {
     if (customTheme) { auto v = Mod::get()->getSavedValue<int>("custom-bg", 0x171320); return {static_cast<unsigned char>(v >> 16), static_cast<unsigned char>(v >> 8), static_cast<unsigned char>(v)}; }
-    static ccColor3B const colors[] = {{9,18,29},{10,18,38},{23,13,35},{9,28,23},{18,12,42},{42,30,12},{40,9,15},{31,15,43},{15,65,85},{30,10,45},{3,22,12},{20,45,65},{55,15,5},{55,25,42},{5,35,65},{20,23,35},{12,32,24},{35,15,35},{12,18,38},{35,27,18},{8,32,38},{12,12,16},{30,24,45},{15,10,30},{5,8,24},{48,24,38}};
+    static ccColor3B const colors[] = {{9,18,29},{10,18,38},{23,13,35},{9,28,23},{18,12,42},{42,30,12},{40,9,15},{31,15,43},{15,65,85},{30,10,45},{3,22,12},{20,45,65},{55,15,5},{55,25,42},{5,35,65},{20,23,35},{12,32,24},{35,15,35},{12,18,38},{35,27,18},{8,32,38},{12,12,16},{30,24,45},{15,10,30},{5,8,24},{48,24,38},{0,0,0},{36,8,18},{8,30,30},{32,24,14},{22,22,35},{8,12,22}};
     return colors[themeIndex()];
 }
 static ccColor3B accent() {
     if (customTheme) { auto v = Mod::get()->getSavedValue<int>("custom-accent", 0x9576cb); return {static_cast<unsigned char>(v >> 16), static_cast<unsigned char>(v >> 8), static_cast<unsigned char>(v)}; }
-    static ccColor3B const colors[] = {{0, 175, 230}, {40, 120, 255}, {145, 90, 255}, {30, 180, 125}, {123, 120, 255}, {255, 197, 65}, {240, 48, 65}, {200, 125, 255},{100,220,255},{255,60,200},{40,255,100},{180,230,255},{255,100,30},{255,150,190},{50,190,240},{190,200,255},{90,240,150},{255,110,190},{100,170,255},{255,210,130},{80,255,200},{180,180,190},{180,220,255},{255,100,220},{100,130,255},{255,170,200}};
+    static ccColor3B const colors[] = {{0, 175, 230}, {40, 120, 255}, {145, 90, 255}, {30, 180, 125}, {123, 120, 255}, {255, 197, 65}, {240, 48, 65}, {200, 125, 255},{100,220,255},{255,60,200},{40,255,100},{180,230,255},{255,100,30},{255,150,190},{50,190,240},{190,200,255},{90,240,150},{255,110,190},{100,170,255},{255,210,130},{80,255,200},{180,180,190},{180,220,255},{255,100,220},{100,130,255},{255,170,200},{220,220,220},{255,55,85},{40,255,210},{255,180,85},{180,155,255},{80,210,255}};
     return colors[themeIndex()];
 }
 
@@ -685,7 +685,7 @@ class NicoPopup : public Popup {
     CCLabelBMFont* m_perf = nullptr;
     std::vector<std::pair<CCNode*, std::string>> m_features;
     TextInput* m_name = nullptr;
-    Btn m_record{}, m_replay{}, m_speed{}, m_theme{}, m_size{};
+    Btn m_frameCheck{}, m_record{}, m_replay{}, m_speed{}, m_theme{}, m_size{};
     Btn m_selector{}, m_clickRate{};
     bool m_wasSelecting = false;
     int m_previousTab = -1;
@@ -803,7 +803,7 @@ class NicoPopup : public Popup {
             (page == tab && !(tools && page == 0)) || (tools && (page == 5 || page == 8 + m_toolPage)) || (page == 7 && tab == 1 && m_visionUnlocked));
         m_name->setVisible(tab == 0 && (!m_replayTools || m_toolPage == 0));
         set(m_tps, fmt::format("TPS: {}", tps), tps != 240);
-        set(m_toolsBtn, "Tools", true);
+        set(m_toolsBtn, "Macro Tools / Repair", true);
         set(m_macroTab, "Macro", m_toolPage == 0);
         set(m_editTab, "Inputs", m_toolPage == 1);
         char const* titles[] = {"Replay", "Assist", "Setup", "Visuals", "special:3"};
@@ -832,8 +832,9 @@ class NicoPopup : public Popup {
         if (m_selecting) for (auto const& [node, page] : m_paged) node->setVisible(false);
         set(m_record, mode == Mode::Record ? "[X] Record" : "[ ] Record", mode == Mode::Record);
         set(m_replay, mode == Mode::Replay ? "[X] Replay" : "[ ] Replay", mode == Mode::Replay);
+        set(m_frameCheck, stepper ? "[X] Frame step" : "[ ] Frame step", stepper);
         set(m_speed, fmt::format("Speed: {}x", speed), speed != 1.f);
-        char const* themes[] = {"Cyan", "Blue", "Purple", "Green", "Galaxy", "Golden", "Bloodbath", "Amethyst", "Frutiger Aero", "Cyberpunk", "Matrix", "Frost", "Inferno", "Sakura", "Ocean", "PS3", "Emerald Forest", "Vaporwave", "Sapphire", "Solar", "Aurora", "Obsidian", "Holographic", "Retro Arcade", "Deep Space", "Cherry Blossom"};
+        char const* themes[] = {"Cyan", "Blue", "Purple", "Green", "Galaxy", "Golden", "Bloodbath", "Amethyst", "Frutiger Aero", "Cyberpunk", "Matrix", "Frost", "Inferno", "Sakura", "Ocean", "PS3", "Emerald Forest", "Vaporwave", "Sapphire", "Solar", "Aurora", "Obsidian", "Holographic", "Retro Arcade", "Deep Space", "Cherry Blossom", "AMOLED", "Crimson", "Neon Mint", "Amber", "Lavender", "Midnight"};
         set(m_theme, fmt::format("Theme: {}", themes[themeIndex()]), false);
         char const* sizes[] = {"Small", "Medium", "Large"};
         set(m_size, fmt::format("Button size: {}", sizes[Mod::get()->getSavedValue<int>("button-size", 1) % 3]), false);
@@ -1027,7 +1028,7 @@ class NicoPopup : public Popup {
         toggle("Safe Noclip", -77.f, 53.f, 150.f, &noclip);
         toggle("Auto Clicker", 77.f, 53.f, 150.f, &autoclick);
         toggle("Hitboxes", -77.f, 23.f, 150.f, &hitboxes);
-        toggle("Frame step", 77.f, 23.f, 150.f, &stepper);
+        m_frameCheck = button("Frame step", 77.f, 23.f, 150.f, [] { stepper = !stepper; stepQueued = false; });
         toggle("2P clicks", -77.f, -7.f, 150.f, &dualClick);
         toggle("Hit flash", 77.f, -7.f, 150.f, &deathFlash);
         m_speed = button("", 0.f, -37.f, 300.f, [] {
@@ -1041,7 +1042,7 @@ class NicoPopup : public Popup {
 
         m_building = 2;
         m_theme = button("", -77.f, 53.f, 150.f, [] {
-            Mod::get()->setSavedValue<int>("theme", (themeIndex() + 1) % 26);
+            Mod::get()->setSavedValue<int>("theme", (themeIndex() + 1) % 32);
             customTheme = false;
         });
         m_wallBtn = button("", 77.f, 53.f, 150.f, [] {
@@ -1107,7 +1108,7 @@ class NicoPopup : public Popup {
         feature("Move window right", 80.f, -45.f, [this]{ m_mainLayer->setPositionX(m_mainLayer->getPositionX()+10.f); });
         feature("Performance monitor", -80.f, -76.f, []{ performance = !performance; });
         feature("Replay HUD", 80.f, -76.f, []{ showHud = !showHud; });
-        feature("Random theme", -80.f, -76.f, []{ static std::mt19937 rng(std::random_device{}()); customTheme=false; Mod::get()->setSavedValue<int>("theme", std::uniform_int_distribution<int>(0,25)(rng)); });
+        feature("Random theme", -80.f, -76.f, []{ static std::mt19937 rng(std::random_device{}()); customTheme=false; Mod::get()->setSavedValue<int>("theme", std::uniform_int_distribution<int>(0,31)(rng)); });
         feature("Reset window", 80.f, -76.f, [this]{ m_mainLayer->setScale(1.f); m_mainLayer->setPosition(CCPoint{CCDirector::get()->getWinSize().width/2.f, CCDirector::get()->getWinSize().height/2.f}); });
         feature("Macro stats", -80.f, -76.f, []{
             auto names = readNames();
