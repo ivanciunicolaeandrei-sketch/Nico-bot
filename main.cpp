@@ -4,6 +4,8 @@
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/CCScheduler.hpp>
 #include <Geode/utils/general.hpp>
+#include <Geode/utils/web.hpp>
+#include <Geode/utils/async.hpp>
 #include <algorithm>
 #include <sstream>
 #include <cmath>
@@ -690,7 +692,42 @@ class NicoPopup : public Popup {
     bool m_wasSelecting = false;
     int m_previousTab = -1;
     bool m_selecting = false;
-    std::array<Btn, 5> m_tabs{};
+    std::array<Btn, 6> m_tabs{};
+    TextInput* m_onlineQuery = nullptr;
+    CCLabelBMFont* m_onlineStatus = nullptr;
+    std::array<Btn, 4> m_onlineRows{};
+    struct OnlineMacro { std::string title, url; };
+    std::vector<OnlineMacro> m_onlineResults;
+    int m_onlinePage = 1, m_onlinePages = 1;
+    std::string m_onlineTerm;
+    async::TaskHolder<web::WebResponse> m_onlineTask;
+    void searchOnline(int page) {
+        m_onlineResults.clear();
+        m_onlineStatus->setString("Searching GDMacros...");
+        refresh();
+        auto req = web::WebRequest();
+        req.param("search", m_onlineTerm).param("page", std::to_string(page)).param("limit", "4");
+        m_onlineTask.spawn(req.get("https://www.gdmacros.com/api/v1/macros"), [this, page](web::WebResponse response) {
+            if (!response.ok()) { m_onlineStatus->setString("Search failed - try again"); return; }
+            auto parsed = response.json();
+            if (parsed.isErr()) { m_onlineStatus->setString("Invalid catalog response"); return; }
+            auto root = parsed.unwrap();
+            auto rows = root["data"].asArray();
+            if (rows.isErr()) { m_onlineStatus->setString("Invalid results"); return; }
+            for (auto const& row : rows.unwrap()) {
+                auto name = row["level"]["name"].asString().unwrapOr("Unknown");
+                auto author = row["author"].asString().unwrapOr("Unknown");
+                auto recorder = row["recorder"].asString().unwrapOr("Unknown");
+                auto url = row["downloadUrl"].asString().unwrapOr("");
+                if (!url.starts_with("https://github.com/GDMacros-com/GDMacros-downloads/")) continue;
+                m_onlineResults.push_back({fmt::format("{} | {} | {}", name, author, recorder), url});
+            }
+            m_onlinePage = page;
+            m_onlinePages = root["pagination"]["totalPages"].asInt().unwrapOr(1);
+            m_onlineStatus->setString(fmt::format("Page {}/{} | Tap result to download", page, std::max(1,m_onlinePages)).c_str());
+            refresh();
+        });
+    }
     std::array<Btn, 5> m_rows{};
     std::vector<Switch> m_switches;
     std::vector<Btn> m_controls;
@@ -801,17 +838,22 @@ class NicoPopup : public Popup {
         bool tools = tab == 0 && m_replayTools;
         for (auto const& [node, page] : m_paged) node->setVisible(
             (page == tab && !(tools && page == 0)) || (tools && (page == 5 || page == 8 + m_toolPage)) || (page == 7 && tab == 1 && m_visionUnlocked));
+        for (size_t i = 0; i < m_onlineRows.size(); ++i) {
+            m_onlineRows[i].item->setVisible(tab == 6 && i < m_onlineResults.size());
+            if (i < m_onlineResults.size()) set(m_onlineRows[i], m_onlineResults[i].title, false);
+        }
         m_name->setVisible(tab == 0 && (!m_replayTools || m_toolPage == 0));
         set(m_tps, fmt::format("TPS: {}", tps), tps != 240);
         set(m_toolsBtn, "Macro Tools / Repair", true);
         set(m_macroTab, "Macro", m_toolPage == 0);
         set(m_editTab, "Inputs", m_toolPage == 1);
         set(m_utilTab, "Utilities", m_toolPage == 2);
-        char const* titles[] = {"Replay", "Assist", "Setup", "Visuals", "special:3"};
+        char const* titles[] = {"Replay", "Assist", "Setup", "Visuals", "special:3", "", "Macro Search"};
         set(m_selector, titles[tab], false);
         m_selector.item->setVisible(false);
-        for (int i = 0; i < 5; ++i) {
-            set(m_tabs[i], titles[i], tab == i);
+        for (int i = 0; i < 6; ++i) {
+            int page = i == 5 ? 6 : i;
+            set(m_tabs[i], titles[page], tab == page);
             auto item = m_tabs[i].item;
             item->setVisible(true);
             if (specialSidebar && m_previousTab != tab) {
@@ -883,14 +925,25 @@ class NicoPopup : public Popup {
         picture(m_mainLayer, "nb-mascot.png"_spr, 28.f, CCPoint{m_mainLayer->getContentSize().width / 2 - 192.f, m_mainLayer->getContentSize().height / 2 + 117.f});
         text("Created by: nicolaegg/orbitplayer", 0.f, -122.f)->setScale(.45f);
         m_selector = button("Replay", 150.f, 115.f, 100.f, [this] { selectTab((tab + 1) % 5); });
-        for (int i = 0; i < 5; ++i)
-            m_tabs[i] = button("", -164.f + 82.f * i, 87.f, 78.f, [this, i] { selectTab(i); });
+        for (int i = 0; i < 6; ++i)
+            m_tabs[i] = button("", -170.f + 68.f * i, 87.f, 66.f, [this, i] { selectTab(i == 5 ? 6 : i); });
         char const* icons[] = {"nb-replay.png"_spr, "nb-assist.png"_spr, "nb-setup.png"_spr, "nb-visuals.png"_spr, "nb-special.png"_spr};
         for (int i = 0; i < 5; ++i) {
             picture(m_tabs[i].item->getNormalImage(), icons[i], 11.f, {12.f, 12.5f});
-            m_tabs[i].label->setPosition({46.f, 13.f});
+            m_tabs[i].label->setPosition({38.f, 13.f});
         }
 
+        m_building = 6;
+        m_onlineQuery = TextInput::create(220.f, "Level, creator or author", "chatFont.fnt");
+        m_mainLayer->addChildAtPosition(m_onlineQuery, Anchor::Center, {-45.f, 53.f});
+        m_paged.push_back({m_onlineQuery, 6});
+        button("Search", 125.f, 53.f, 90.f, [this] { m_onlineTerm = m_onlineQuery->getString().substr(0,100); searchOnline(1); });
+        m_onlineStatus = text("Search or browse GDMacros", 0.f, 31.f);
+        for (size_t i = 0; i < 4; ++i) m_onlineRows[i] = button("", 0.f, 8.f - 27.f*i, 340.f, [this,i] {
+            if (i < m_onlineResults.size()) geode::utils::web::openLinkInBrowser(m_onlineResults[i].url);
+        });
+        button("Previous", -90.f, -105.f, 120.f, [this] { if (m_onlinePage > 1) searchOnline(m_onlinePage-1); });
+        button("Next", 90.f, -105.f, 120.f, [this] { if (m_onlinePage < m_onlinePages) searchOnline(m_onlinePage+1); });
         m_building = 0;
         text("01 / VAULT", -140.f, 62.f);
         for (size_t i = 0; i < 5; ++i) {
