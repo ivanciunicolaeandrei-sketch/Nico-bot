@@ -5,6 +5,7 @@
 #include <Geode/modify/CCScheduler.hpp>
 #include <sstream>
 #include <cmath>
+#include <cctype>
 
 using namespace geode::prelude;
 
@@ -242,15 +243,20 @@ static void renameMacro(std::string const& to) {
     toast("Renamed to " + to);
 }
 
+static bool specialSidebar = true;
+static bool customTheme = false;
+static bool performance = true;
 static bool menuOpen = false;
 static int tab = 0;
 
 static int themeIndex() { return std::clamp(Mod::get()->getSavedValue<int>("theme", 0), 0, 19); }
 static ccColor3B panelColor() {
+    if (customTheme) { auto v = Mod::get()->getSavedValue<int>("custom-bg", 0x171320); return {static_cast<unsigned char>(v >> 16), static_cast<unsigned char>(v >> 8), static_cast<unsigned char>(v)}; }
     static ccColor3B const colors[] = {{9,18,29},{10,18,38},{23,13,35},{9,28,23},{18,12,42},{42,30,12},{40,9,15},{31,15,43},{15,65,85},{30,10,45},{3,22,12},{20,45,65},{55,15,5},{55,25,42},{5,35,65},{20,23,35},{12,32,24},{35,15,35},{12,18,38},{35,27,18}};
     return colors[themeIndex()];
 }
 static ccColor3B accent() {
+    if (customTheme) { auto v = Mod::get()->getSavedValue<int>("custom-accent", 0x9576cb); return {static_cast<unsigned char>(v >> 16), static_cast<unsigned char>(v >> 8), static_cast<unsigned char>(v)}; }
     static ccColor3B const colors[] = {{0, 175, 230}, {40, 120, 255}, {145, 90, 255}, {30, 180, 125}, {123, 120, 255}, {255, 197, 65}, {240, 48, 65}, {200, 125, 255},{100,220,255},{255,60,200},{40,255,100},{180,230,255},{255,100,30},{255,150,190},{50,190,240},{190,200,255},{90,240,150},{255,110,190},{100,170,255},{255,210,130}};
     return colors[themeIndex()];
 }
@@ -356,6 +362,10 @@ public:
 class NicoPopup : public Popup {
     struct Btn { CCScale9Sprite* bg; CCLabelBMFont* label; CCMenuItemSpriteExtra* item; };
     struct Switch { CCScale9Sprite* track; CCDrawNode* knob; bool* value; };
+    TextInput* m_search = nullptr;
+    TextInput* m_color = nullptr;
+    CCLabelBMFont* m_perf = nullptr;
+    std::vector<std::pair<CCNode*, std::string>> m_features;
     TextInput* m_name = nullptr;
     CCLabelBMFont* m_stats = nullptr;
     Btn m_record{}, m_replay{}, m_speed{}, m_theme{}, m_size{};
@@ -363,7 +373,7 @@ class NicoPopup : public Popup {
     bool m_wasSelecting = false;
     int m_previousTab = -1;
     bool m_selecting = false;
-    std::array<Btn, 4> m_tabs{};
+    std::array<Btn, 5> m_tabs{};
     std::array<Btn, 5> m_rows{};
     std::vector<Switch> m_switches;
     std::vector<std::pair<CCNode*, int>> m_paged;
@@ -435,13 +445,13 @@ class NicoPopup : public Popup {
 
     void refresh() {
         for (auto const& [node, page] : m_paged) node->setVisible(page == tab);
-        char const* titles[] = {"Replay", "Assist", "Settings", "Visuals"};
+        char const* titles[] = {"Replay", "Assist", "Settings", "Visuals", "special:3"};
         set(m_selector, titles[tab], false);
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 5; ++i) {
             set(m_tabs[i], titles[i], tab == i);
             auto item = m_tabs[i].item;
             item->setVisible(m_selecting);
-            if (m_selecting && !m_wasSelecting) {
+            if (specialSidebar && m_selecting && !m_wasSelecting) {
                 item->stopAllActions(); item->setScale(.65f);
                 item->runAction(CCEaseBackOut::create(CCScaleTo::create(.24f + i * .04f, 1.f)));
             }
@@ -491,8 +501,8 @@ class NicoPopup : public Popup {
         text("NICO BOT", -110.f, 118.f)->setScale(1.f);
         text("Created by: nicolaegg/orbitplayer", 0.f, -122.f)->setScale(.45f);
         m_selector = button("Replay", 150.f, 115.f, 100.f, [this] { m_selecting = !m_selecting; });
-        for (int i = 0; i < 4; ++i)
-            m_tabs[i] = button("", 0.f, 55.f - 36.f * i, 180.f, [this, i] { tab = i; m_selecting = false; });
+        for (int i = 0; i < 5; ++i)
+            m_tabs[i] = button("", 110.f, 70.f - 36.f * i, 180.f, [this, i] { tab = i; m_selecting = false; });
 
         m_building = 0;
         text("My macros", -140.f, 62.f);
@@ -572,7 +582,33 @@ class NicoPopup : public Popup {
         toggle("FPS counter", -21.f, &showFPS);
         toggle("Input counter", -54.f, &showInputs);
         toggle("Frame counter", -87.f, &showFrame);
+        m_building = 4;
+        m_search = TextInput::create(280.f, "Search special features", "chatFont.fnt");
+        m_mainLayer->addChildAtPosition(m_search, Anchor::Center, {0.f, 79.f});
+        m_paged.push_back({m_search, 4});
+        m_color = TextInput::create(135.f, "RGB hex (e.g. 9576CB)", "chatFont.fnt");
+        m_mainLayer->addChildAtPosition(m_color, Anchor::Center, {-80.f, 48.f});
+        m_paged.push_back({m_color, 4});
+        auto feature = [this](char const* name, float x, float y, auto action) {
+            auto b = button(name, x, y, 140.f, action); m_features.push_back({b.item, name});
+        };
+        auto color = [this](char const* key) {
+            auto v = m_color->getString();
+            if (v.size() != 6 || v.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) return toast("Enter six hex digits");
+            Mod::get()->setSavedValue<int>(key, std::stoi(v, nullptr, 16)); customTheme = true;
+        };
+        feature("Set accent", 80.f, 48.f, [color]{ color("custom-accent"); });
+        feature("Set background", -80.f, 17.f, [color]{ color("custom-bg"); });
+        feature("Toggle custom theme", 80.f, 17.f, []{ customTheme = !customTheme; });
+        feature("Resize window", -80.f, -14.f, [this]{ float v = m_mainLayer->getScale(); m_mainLayer->setScale(v > .95f ? .8f : v > .7f ? .65f : 1.f); });
+        feature("Animated sidebar", 80.f, -14.f, []{ specialSidebar = !specialSidebar; });
+        feature("Move window left", -80.f, -45.f, [this]{ m_mainLayer->setPositionX(m_mainLayer->getPositionX()-10.f); });
+        feature("Move window right", 80.f, -45.f, [this]{ m_mainLayer->setPositionX(m_mainLayer->getPositionX()+10.f); });
+        feature("Performance monitor", -80.f, -76.f, []{ performance = !performance; });
+        feature("Replay HUD", 80.f, -76.f, []{ showHud = !showHud; });
+        m_perf = text("", 0.f, -103.f);
         m_building = -1;
+        this->scheduleUpdate();
         this->refresh();
         m_mainLayer->setScale(.85f);
         m_mainLayer->runAction(CCEaseBackOut::create(CCScaleTo::create(.22f, 1.f)));
@@ -580,6 +616,18 @@ class NicoPopup : public Popup {
     }
 
 public:
+    void update(float) override {
+        if (!m_search || !m_perf) return;
+        auto q = m_search->getString();
+        for (auto const& [node, name] : m_features) {
+            auto a = name; auto b = q;
+            for (auto& c : a) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            for (auto& c : b) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            node->setVisible(tab == 4 && !m_selecting && a.find(b) != std::string::npos);
+        }
+        m_perf->setVisible(tab == 4 && !m_selecting && performance);
+        m_perf->setString(fmt::format("FPS: {:.1f} | TPS: {:.1f} | Inputs: {}", measuredFPS, measuredTPS, inputs.size()).c_str());
+    }
     ~NicoPopup() override { menuOpen = false; }
 
     static NicoPopup* create() {
