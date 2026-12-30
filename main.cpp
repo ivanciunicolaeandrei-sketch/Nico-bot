@@ -3,7 +3,7 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/CCScheduler.hpp>
-#include <fstream>
+#include <sstream>
 
 using namespace geode::prelude;
 
@@ -98,12 +98,11 @@ static CCNode* pill(std::string const& text, CCLabelBMFont** out = nullptr) {
     return node;
 }
 
-static std::filesystem::path macroPath(std::string name) {
+static auto macroPath(std::string name) {
     std::erase_if(name, [](unsigned char c) { return !std::isalnum(c) && c != '_' && c != '-'; });
     if (name.empty()) name = "macro";
     auto dir = Mod::get()->getSaveDir() / "macros";
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
+    (void) utils::file::createDirectoryAll(dir);
     return dir / (name + ".nico");
 }
 
@@ -158,21 +157,22 @@ class NicoPopup : public Popup {
         m_mainLayer->addChildAtPosition(m_name, Anchor::Center, {0.f, -28.f});
 
         button("Save", -72.f, -72.f, [this] {
-            std::ofstream file(macroPath(m_name->getString()));
+            std::string data;
             for (auto const& i : inputs)
-                file << i.frame << ' ' << i.button << ' ' << i.p1 << ' ' << i.down << '\n';
-            file.close();
-            toast(file ? "Saved" : "Save failed");
+                data += fmt::format("{} {} {} {}\n", i.frame, i.button, int(i.p1), int(i.down));
+            auto saved = utils::file::writeString(macroPath(m_name->getString()), data);
+            toast(saved.isOk() ? "Saved" : "Save failed");
             return std::string("Save");
         });
         button("Load", 72.f, -72.f, [this] {
-            std::ifstream file(macroPath(m_name->getString()));
-            if (!file) {
+            auto text = utils::file::readString(macroPath(m_name->getString()));
+            if (text.isErr()) {
                 toast("No macro with that name");
                 return std::string("Load");
             }
             inputs.clear();
             nextInput = 0;
+            std::istringstream file(text.unwrap());
             Input i;
             while (file >> i.frame >> i.button >> i.p1 >> i.down) inputs.push_back(i);
             toast(fmt::format("Loaded {} inputs", inputs.size()));
