@@ -24,10 +24,13 @@ static bool assisted() {
 
 class $modify(GJBaseGameLayer) {
     void handleButton(bool down, int button, bool p1) {
-        bool playing = PlayLayer::get();
+        bool playing = PlayLayer::get() == this;
         if (playing && mode == Mode::Replay && !injecting) return;
         GJBaseGameLayer::handleButton(down, button, p1);
-        if (playing && mode == Mode::Record) inputs.push_back({current, button, p1, down});
+        if (playing && mode == Mode::Record && !injecting) {
+            current = m_gameState.m_currentProgress;
+            inputs.push_back({current, button, p1, down});
+        }
     }
 
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
@@ -161,15 +164,14 @@ static void load(std::string const& name) {
     if (text.isErr()) return toast("No macro with that name");
     std::vector<Input> read;
     std::istringstream in(text.unwrap());
-    Input i;
-    bool bad = false;
-    while (in >> i.frame >> i.button >> i.p1 >> i.down) {
-        bad = bad || i.frame < 0 || i.button < 1 || i.button > 3;
+    Input i{};
+    while (in >> std::ws && in.peek() != EOF) {
+        if (!(in >> i.frame >> i.button >> i.p1 >> i.down) || i.frame < 0 || i.button < 1 || i.button > 3 || (!read.empty() && i.frame < read.back().frame)) return toast("Macro file is damaged");
         read.push_back(i);
     }
-    if (bad || !in.eof()) return toast("Macro file is damaged");
     if (read.empty()) return toast("That macro is empty. Record it again");
-    inputs = read;
+    mode = Mode::Off;
+    inputs = std::move(read);
     lastRun.clear();
     nextInput = 0;
     selected = name;
@@ -331,8 +333,8 @@ class NicoPopup : public Popup {
         m_mainLayer->addChildAtPosition(m_name, Anchor::Center, {40.f, 55.f});
         m_paged.push_back({m_name, 0});
         button("Type", 170.f, 55.f, 52.f, [this] { m_name->focus(); });
-        m_record = button("Record", -15.f, 20.f, 78.f, [] { mode = mode == Mode::Record ? Mode::Off : Mode::Record; });
-        m_replay = button("Replay", 68.f, 20.f, 78.f, [] { mode = mode == Mode::Replay ? Mode::Off : Mode::Replay; });
+        m_record = button("Record", -15.f, 20.f, 78.f, [] { if (mode == Mode::Record) { mode = Mode::Off; } else { inputs.clear(); lastRun.clear(); nextInput = 0; mode = Mode::Record; } });
+        m_replay = button("Replay", 68.f, 20.f, 78.f, [] { if (mode == Mode::Replay) { mode = Mode::Off; } else if (inputs.empty()) { toast("Load or record a macro first"); } else { nextInput = 0; mode = Mode::Replay; } });
         button("Continue", 151.f, 20.f, 78.f, [] {
             std::erase_if(inputs, [](Input const& i) { return i.frame >= current; });
             mode = Mode::Record;
