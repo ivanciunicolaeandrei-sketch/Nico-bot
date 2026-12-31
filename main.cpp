@@ -41,6 +41,8 @@ static int clickPeriod = 20;
 static std::string levelName = "macro";
 static std::vector<Input> cleared;
 static int tps = 240, macroTps = 240;
+static int customTps = 240;
+static bool customTpsEnabled = false;
 static bool hitboxes = false, stepper = false, stepQueued = false, dualClick = false, deathFlash = false;
 static bool inStep = false, lastStep = true, hookSeen = false, hookChecked = false, tpsUnsupported = false;
 static double tickClock = 0.0;
@@ -172,6 +174,8 @@ class $modify(GJBaseGameLayer) {
                 hookChecked = true;
                 if (!hookSeen) {
                     tpsUnsupported = true;
+                    customTpsEnabled = false;
+                    Mod::get()->setSavedValue<bool>("custom-tps-enabled", false);
                     tps = 240;
                     stepper = false;
                     Notification::create("TPS change does not work on this device", NotificationIcon::Error)->show();
@@ -247,7 +251,7 @@ class $modify(PlayLayer) {
         mode = Mode::Off;
         seenLevel = nullptr;
         sessionAttempts = 0;
-        tps = 240;
+        tps = customTpsEnabled ? customTps : 240;
         stepper = false;
         PlayLayer::onQuit();
     }
@@ -815,6 +819,8 @@ static std::pair<char const*, bool*> const flags[] = {
 static void saveSettings() {
     for (auto const& [key, value] : flags) Mod::get()->setSavedValue<bool>(key, *value);
     Mod::get()->setSavedValue<int>("click-period", clickPeriod);
+    Mod::get()->setSavedValue<int>("custom-tps", customTps);
+    Mod::get()->setSavedValue<bool>("custom-tps-enabled", customTpsEnabled);
 }
 $on_mod(Loaded) {
     auto root = customRoot();
@@ -840,6 +846,9 @@ $on_mod(Loaded) {
     }
     for (auto const& [key, value] : flags) *value = Mod::get()->getSavedValue<bool>(key, *value);
     clickPeriod = std::clamp(Mod::get()->getSavedValue<int>("click-period", 20), 10, 40);
+    customTps = std::clamp(Mod::get()->getSavedValue<int>("custom-tps", 240), 1, 960);
+    customTpsEnabled = Mod::get()->getSavedValue<bool>("custom-tps-enabled", false);
+    tps = customTpsEnabled ? customTps : 240;
     auto themeFile = root / "themes" / "active.txt";
     auto themeText = utils::file::readString(themeFile);
     if (themeText.isErr()) {
@@ -944,7 +953,8 @@ class NicoPopup : public Popup {
     int m_wallShown = -1;
     CCLabelBMFont* m_info = nullptr;
     Btn m_wallBtn{}, m_alphaBtn{}, m_star{};
-    Btn m_tps{}, m_toolsBtn{}, m_macroTab{}, m_editTab{}, m_utilTab{};
+    Btn m_tps{}, m_toolsBtn{}, m_macroTab{}, m_editTab{}, m_utilTab{}, m_customTpsToggle{};
+    TextInput* m_customTpsInput = nullptr;
     int m_toolPage = 0;
 
     // wait until the tap is finished, then close and restart from 0%
@@ -1164,6 +1174,9 @@ class NicoPopup : public Popup {
         }
         m_name->setVisible(tab == 0 && (!m_replayTools || m_toolPage == 0));
         set(m_tps, fmt::format("TPS: {}", tps), tps != 240);
+        if (m_customTpsToggle.item) set(m_customTpsToggle,
+            customTpsEnabled ? fmt::format("Custom TPS: ON ({})", customTps) : "Custom TPS: OFF (Normal 240 TPS)",
+            customTpsEnabled);
         set(m_toolsBtn, "Macro Tools / Repair", true);
         set(m_macroTab, "Macro", m_toolPage == 0);
         set(m_editTab, "Inputs", m_toolPage == 1);
@@ -1282,6 +1295,7 @@ class NicoPopup : public Popup {
         m_mainLayer->addChildAtPosition(m_name, Anchor::Center, {68.f, 55.f});
         m_record = button("Record", 8.f, 22.f, 112.f, [this] {
             if (mode == Mode::Record) { stopRecording(); return; }
+            if (customTpsEnabled) return toast("Disable Custom TPS before recording");
             inputs.clear(); lastRun.clear(); nextInput = 0;
             tps = macroTps = 240;
             stepper = false;
@@ -1304,7 +1318,11 @@ class NicoPopup : public Popup {
         });
         button("Load", 128.f, -9.f, 112.f, [this] { load(clean(m_name->getString())); });
         button("-", -32.f, -41.f, 32.f, [] { changeTps(-1); });
-        m_tps = button("", 68.f, -41.f, 160.f, [] { if (mode != Mode::Record) tps = 240; });
+        m_tps = button("", 68.f, -41.f, 160.f, [] {
+            if (mode == Mode::Record) return;
+            customTpsEnabled = false;
+            tps = 240;
+        });
         button("+", 168.f, -41.f, 32.f, [] { changeTps(1); });
         m_info = text("", 68.f, -69.f);
         m_toolsBtn = button("Tools", 68.f, -100.f, 232.f, [this] { m_replayTools = true; });
@@ -1400,6 +1418,31 @@ class NicoPopup : public Popup {
         button("Undo trim", 105.f, -38.f, 100.f, [] {
             if (mode == Mode::Off && !cleared.empty()) { inputs.swap(cleared); lastRun.clear(); nextInput = 0; }
         });
+        m_customTpsInput = TextInput::create(140.f, "TPS (1-960)", "chatFont.fnt");
+        m_customTpsInput->setString(fmt::format("{}", customTps));
+        m_mainLayer->addChildAtPosition(m_customTpsInput, Anchor::Center, {-70.f, -68.f});
+        m_paged.push_back({m_customTpsInput, 10});
+        button("Save TPS", 105.f, -68.f, 100.f, [this] {
+            if (mode == Mode::Record) return toast("Stop recording before changing TPS");
+            if (tpsUnsupported) return toast("TPS change does not work on this device");
+            auto value = m_customTpsInput->getString();
+            if (value.empty()) return toast("Enter a TPS value from 1 to 960");
+            int parsed = 0;
+            for (unsigned char c : value) {
+                if (!std::isdigit(c) || parsed > 960) return toast("TPS must be a whole number from 1 to 960");
+                parsed = parsed * 10 + (c - '0');
+            }
+            if (parsed < 1 || parsed > 960) return toast("TPS must be between 1 and 960");
+            customTps = parsed;
+            if (customTpsEnabled) tps = customTps;
+            toast(fmt::format("Saved custom TPS: {}", customTps));
+        });
+        m_customTpsToggle = button("Custom TPS: OFF (Normal 240 TPS)", 0.f, -98.f, 300.f, [] {
+            if (mode == Mode::Record) return toast("Stop recording before changing TPS");
+            if (tpsUnsupported && !customTpsEnabled) return toast("TPS change does not work on this device");
+            customTpsEnabled = !customTpsEnabled;
+            tps = customTpsEnabled ? customTps : 240;
+        });
         m_building = 9;
         m_editInfo = text("Input editor", 0.f, 53.f);
         button("First", -117.f, 22.f, 74.f, [this] { m_editIndex = 0; });
@@ -1483,7 +1526,10 @@ class NicoPopup : public Popup {
             showTPS = showFPS = showPercent = showCPS = showAttempts = showHits = showClicks = false;
             showHud = animateArt = true; clickPeriod = 20;
             hitboxes = stepper = dualClick = deathFlash = false;
+            customTps = 240;
+            customTpsEnabled = false;
             if (mode != Mode::Record) tps = 240;
+            if (m_customTpsInput) m_customTpsInput->setString("240");
             toast("Settings reset");
         });
 
