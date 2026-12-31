@@ -27,6 +27,7 @@ static Mode mode = Mode::Off;
 static std::vector<Input> inputs, lastRun;
 static std::string selected;
 static size_t nextInput = 0;
+static int replayLate = 0, replayMaxDelay = 0;
 static int current = 0, clickTick = 0;
 static bool injecting = false, noclip = false, autoclick = false;
 static bool autoSave = false, animateArt = true;
@@ -98,6 +99,7 @@ class $modify(GJBaseGameLayer) {
     void handleButton(bool down, int button, bool p1) {
         bool playing = PlayLayer::get();
         if (playing && mode == Mode::Replay && !injecting) return;
+        if (playing && mode == Mode::Record) current = m_gameState.m_currentProgress;
         GJBaseGameLayer::handleButton(down, button, p1);
         if (playing && button == 1) {
             held = down;
@@ -121,6 +123,7 @@ class $modify(GJBaseGameLayer) {
                 injecting = true;
                 while (nextInput < inputs.size() && inputs[nextInput].frame <= current) {
                     auto in = inputs[nextInput++];
+                    if (current > in.frame) { ++replayLate; replayMaxDelay = std::max(replayMaxDelay, current - in.frame); }
                     this->handleButton(in.down, in.button, in.p1);
                 }
                 injecting = false;
@@ -209,6 +212,18 @@ class $modify(PlayLayer) {
         stepQueued = false;
         nextInput = 0;
         while (nextInput < inputs.size() && inputs[nextInput].frame < now) ++nextInput;
+        replayLate = replayMaxDelay = 0;
+        if (mode == Mode::Replay && now > 0) {
+            bool states[2][4] = {};
+            for (size_t i = 0; i < nextInput; ++i) {
+                auto const& in = inputs[i];
+                if (in.button >= 1 && in.button <= 3) states[in.p1 ? 0 : 1][in.button] = in.down;
+            }
+            injecting = true;
+            for (int p = 0; p < 2; ++p) for (int b = 1; b <= 3; ++b)
+                this->handleButton(states[p][b], b, p == 0);
+            injecting = false;
+        }
         current = now;
         clickTick = 0;
         presses.clear();
@@ -343,7 +358,7 @@ class $modify(CCScheduler) {
         std::erase_if(presses, [](int f) { return f <= current - tps; });
         std::string info;
         if (showHud && mode == Mode::Record) info = fmt::format("REC {}", inputs.size());
-        if (showHud && mode == Mode::Replay) info = fmt::format("PLAY {}/{}", nextInput, inputs.size());
+        if (showHud && mode == Mode::Replay) info = fmt::format("PLAY {}/{} | Late {} (max {}f)", nextInput, inputs.size(), replayLate, replayMaxDelay);
         if (showPercent) info += fmt::format("  {:.2f}%", pl->getCurrentPercent());
         if (showCPS) info += fmt::format("  CPS: {}", presses.size());
         if (showAttempts) info += fmt::format("  Att: {}", sessionAttempts);
