@@ -2,6 +2,7 @@
 #include <cstring>
 #include <cstring>
 #include <cstdint>
+#include <charconv>
 #include <Geode/Geode.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
@@ -42,6 +43,9 @@ static int clickPeriod = 20;
 static std::string levelName = "macro";
 static std::vector<Input> cleared;
 static int tps = 240, macroTps = 240;
+static constexpr int maxUserTps = 100000;
+static int tpsBypassValue = 240;
+static bool tpsBypasser = false;
 static bool hitboxes = false, stepper = false, stepQueued = false, dualClick = false, deathFlash = false;
 static bool inStep = false, lastStep = true, hookSeen = false, hookChecked = false, tpsUnsupported = false;
 static double tickClock = 0.0;
@@ -164,6 +168,8 @@ class $modify(GJBaseGameLayer) {
             // Keep enough accumulated time for low custom TPS values as well as high-TPS catch-up.
             tickClock = std::min(tickClock + dt, std::max(.05, tick));
             count = static_cast<int>(tickClock / tick);
+            // Bound catch-up work so a very high entered TPS cannot freeze a render.
+            count = std::min(count, 4096);
             tickClock -= count * tick;
         }
         float tickDt = static_cast<float>(tick) * std::min(m_gameState.m_timeWarp, 1.f);
@@ -178,10 +184,16 @@ class $modify(GJBaseGameLayer) {
                 hookChecked = true;
                 if (!hookSeen) {
                     tpsUnsupported = true;
-
                     tps = 240;
+                    tpsBypasser = false;
+                    Mod::get()->setSavedValue<bool>("tps-bypasser", false);
+                    if (mode == Mode::Replay && macroTps != 240) {
+                        mode = Mode::Off;
+                        nextInput = 0;
+                    }
                     stepper = false;
-                    Notification::create("TPS change does not work on this device", NotificationIcon::Error)->show();
+                    tickClock = 0.0;
+                    Notification::create("TPS bypass is not supported on this device; replay stopped safely", NotificationIcon::Error)->show();
                     break;
                 }
             }
@@ -268,7 +280,8 @@ class $modify(PlayLayer) {
         mode = Mode::Off;
         seenLevel = nullptr;
         sessionAttempts = 0;
-        tps = 240;
+        tps = tpsBypasser ? tpsBypassValue : 240;
+        tickClock = 0.0;
         stepper = false;
         PlayLayer::onQuit();
     }
@@ -360,7 +373,7 @@ class $modify(CCScheduler) {
         std::erase_if(presses, [](int f) { return f <= current - tps; });
         std::string info;
         if (showHud && mode == Mode::Record) info = fmt::format("REC {}", inputs.size());
-        if (showHud && mode == Mode::Replay) info = fmt::format("PLAY {}/{} | Late {} (max {}f)", nextInput, inputs.size(), replayLate, replayMaxDelay);
+        if (showHud && mode == Mode::Replay) info = fmt::format("PLAY {}/{} | {} TPS | Late {} (max {}f)", nextInput, inputs.size(), macroTps, replayLate, replayMaxDelay);
         if (showPercent) info += fmt::format("  {:.2f}%", pl->getCurrentPercent());
         if (showCPS) info += fmt::format("  CPS: {}", presses.size());
         if (showAttempts) info += fmt::format("  Att: {}", sessionAttempts);
@@ -418,8 +431,20 @@ class $modify(CCScheduler) {
 };
 
 static std::string clean(std::string name) {
+    // Keep native macro extensions intact when a filename is entered or renamed.
+    std::string ext;
+    auto dot = name.find_last_of('.');
+    if (dot != std::string::npos) {
+        auto candidate = name.substr(dot);
+        for (auto& c : candidate) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (candidate == ".gdr" || candidate == ".gdr2" || candidate == ".cml" || candidate == ".ast") {
+            ext = candidate;
+            name.resize(dot);
+        }
+    }
     std::erase_if(name, [](unsigned char c) { return !std::isalnum(c) && c != '_' && c != '-' && c != ' '; });
-    return name.empty() ? "macro" : name;
+    if (name.empty()) name = "macro";
+    return name + ext;
 }
 
 static auto customRoot() {
@@ -702,7 +727,7 @@ static bool parse(std::string const& text, std::vector<Input>& out, int& rate) {
     rate = 240;
     if ((in >> std::ws).peek() == 't') {
         std::string tag;
-        if (!(in >> tag >> rate) || tag != "tps" || rate < 1 || rate > 960) return false;
+        if (!(in >> tag >> rate) || tag != "tps" || rate < 1 || rate > maxUserTps) return false;
     }
     Input i;
     while (in >> i.frame >> i.button >> i.p1 >> i.down) {
@@ -742,6 +767,7 @@ static void save(std::string const& name) {
 }
 
 static void load(std::string const& name) {
+    if (mode != Mode::Off) return toast("Stop replay or recording before loading another macro");
     auto text = utils::file::readString(macroPath(name));
     if (text.isErr()) return toast("No macro with that name");
     std::vector<Input> read;
@@ -750,6 +776,8 @@ static void load(std::string const& name) {
     if (read.empty()) return toast("That macro is empty. Record it again");
     inputs = read;
     macroTps = fileTps;
+    tps = tpsBypasser ? tpsBypassValue : 240;
+    tickClock = 0.0;
     mode = Mode::Off;
     lastRun.clear();
     nextInput = 0;
@@ -798,6 +826,8 @@ static void pasteMacro() {
     int fileTps = 240;
     if (!parse(utils::clipboard::read(), got, fileTps) || got.empty()) return toast("Clipboard is not a Nico macro");
     macroTps = fileTps;
+    tps = tpsBypasser ? tpsBypassValue : 240;
+    tickClock = 0.0;
     inputs = got;
     lastRun.clear();
     nextInput = 0;
@@ -835,8 +865,8 @@ static std::pair<char const*, bool*> const flags[] = {
 static void saveSettings() {
     for (auto const& [key, value] : flags) Mod::get()->setSavedValue<bool>(key, *value);
     Mod::get()->setSavedValue<int>("click-period", clickPeriod);
-
-
+    Mod::get()->setSavedValue<int>("tps-bypass-value", tpsBypassValue);
+    Mod::get()->setSavedValue<bool>("tps-bypasser", tpsBypasser);
 }
 $on_mod(Loaded) {
     auto root = customRoot();
@@ -863,7 +893,9 @@ $on_mod(Loaded) {
     for (auto const& [key, value] : flags) *value = Mod::get()->getSavedValue<bool>(key, *value);
     clickPeriod = std::clamp(Mod::get()->getSavedValue<int>("click-period", 20), 10, 40);
 
-    tps = 240;
+    tpsBypassValue = std::clamp(Mod::get()->getSavedValue<int>("tps-bypass-value", 240), 1, maxUserTps);
+    tpsBypasser = Mod::get()->getSavedValue<bool>("tps-bypasser", false);
+    tps = tpsBypasser ? tpsBypassValue : 240;
     auto themeFile = root / "themes" / "active.txt";
     auto themeText = utils::file::readString(themeFile);
     if (themeText.isErr()) {
@@ -984,6 +1016,9 @@ class NicoPopup : public Popup {
     CCLabelBMFont* m_perf = nullptr;
     std::vector<std::pair<CCNode*, std::string>> m_features;
     TextInput* m_name = nullptr;
+    TextInput* m_tpsInput = nullptr;
+    CCLabelBMFont* m_tpsInfo = nullptr;
+    Btn m_tpsToggle{};
     Btn m_frameCheck{}, m_record{}, m_replay{}, m_speed{}, m_theme{}, m_size{};
     Btn m_selector{}, m_clickRate{};
     bool m_wasSelecting = false;
@@ -1223,6 +1258,7 @@ class NicoPopup : public Popup {
         set(m_replay, mode == Mode::Replay ? "[X] Replay" : "[ ] Replay", mode == Mode::Replay);
         set(m_frameCheck, stepper ? "[X] Frame step" : "[ ] Frame step", stepper);
         set(m_speed, fmt::format("Speed: {}x", speed), speed != 1.f);
+        set(m_tpsToggle, tpsBypasser ? "TPS bypasser: ON" : "TPS bypasser: OFF", tpsBypasser);
         char const* themes[] = {"Cyan", "Blue", "Purple", "Green", "Galaxy", "Golden", "Bloodbath", "Amethyst", "Frutiger Aero", "Cyberpunk", "Matrix", "Frost", "Inferno", "Sakura", "Ocean", "PS3", "Emerald Forest", "Vaporwave", "Sapphire", "Solar", "Aurora", "Obsidian", "Holographic", "Retro Arcade", "Deep Space", "Cherry Blossom", "AMOLED", "Crimson", "Neon Mint", "Amber", "Lavender", "Midnight"};
         set(m_theme, fmt::format("Theme: {}", themes[themeIndex()]), false);
         char const* sizes[] = {"Small", "Medium", "Large"};
@@ -1309,8 +1345,10 @@ class NicoPopup : public Popup {
         m_record = button("Record", 8.f, 22.f, 112.f, [this] {
             if (mode == Mode::Record) { stopRecording(); return; }
 
+            if (tpsUnsupported && tpsBypasser && tpsBypassValue != 240) return toast("TPS bypass is not supported on this device");
             inputs.clear(); lastRun.clear(); nextInput = 0;
-            tps = macroTps = 240;
+            tps = macroTps = tpsBypasser ? tpsBypassValue : 240;
+            tickClock = 0.0;
             stepper = false;
             m_name->setString(clean(levelName));
             mode = Mode::Record;
@@ -1322,13 +1360,14 @@ class NicoPopup : public Popup {
         });
         m_replay = button("Replay", 8.f, -9.f, 112.f, [this] {
             if (mode == Mode::Record) stopRecording();
-            if (mode == Mode::Replay) { mode = Mode::Off; tps = 240; return; }
+            if (mode == Mode::Replay) { mode = Mode::Off; tps = tpsBypasser ? tpsBypassValue : 240; tickClock = 0.0; return; }
             if (inputs.empty()) return toast("Load or record a macro first");
             if (tpsUnsupported && macroTps != 240) return toast("Macro requires unsupported TPS");
             tps = macroTps;
             stepper = false;
             speed = 1.f;
             nextInput = 0;
+            tickClock = 0.0;
             mode = Mode::Replay;
             if (auto pl = PlayLayer::get()) pl->m_isTestMode = true;
             this->restartLevel();
@@ -1393,8 +1432,38 @@ class NicoPopup : public Popup {
         });
 
         m_building = 10;
-        text("Macro utilities", 0.f, 53.f);
-        button("Validate", -105.f, 22.f, 100.f, [] {
+        text("TPS BYPASSER / MACRO UTILITIES", 0.f, 53.f);
+        m_tpsInput = TextInput::create(145.f, "TPS (1 - 100000)", "chatFont.fnt");
+        m_tpsInput->setString(std::to_string(tpsBypassValue));
+        m_mainLayer->addChildAtPosition(m_tpsInput, Anchor::Center, {-57.f, 22.f});
+        m_paged.push_back({m_tpsInput, 10});
+        button("Apply TPS", 67.f, 22.f, 94.f, [this] {
+            if (mode != Mode::Off) return toast("Stop recording or replay before changing TPS");
+            auto raw = m_tpsInput->getString();
+            int value = 0;
+            auto parsed = std::from_chars(raw.data(), raw.data() + raw.size(), value);
+            if (raw.empty() || parsed.ec != std::errc{} || parsed.ptr != raw.data() + raw.size() || value < 1 || value > maxUserTps)
+                return toast("Enter a whole TPS value from 1 to 100000");
+            tpsBypassValue = value;
+            if (tpsBypasser) tps = value;
+            tickClock = 0.0;
+            toast(fmt::format("TPS value saved: {}", value));
+        });
+        m_tpsToggle = button("TPS bypasser: OFF", -50.f, -8.f, 190.f, [] {
+            if (mode != Mode::Off) return toast("Stop recording or replay before toggling TPS");
+            if (!tpsBypasser && tpsUnsupported && tpsBypassValue != 240) return toast("TPS bypass is not supported on this device");
+            tpsBypasser = !tpsBypasser;
+            tps = tpsBypasser ? tpsBypassValue : 240;
+            tickClock = 0.0;
+            toast(tpsBypasser ? "TPS bypasser enabled" : "TPS bypasser disabled");
+        });
+        button("Statistics", 85.f, -8.f, 100.f, [] {
+            size_t presses = 0;
+            for (auto const& in : inputs) if (in.down) ++presses;
+            toast(fmt::format("{} inputs | {} presses | macro {} TPS", inputs.size(), presses, macroTps));
+        });
+        m_tpsInfo = text("", 0.f, -31.f);
+        button("Validate", -105.f, -55.f, 100.f, [] {
             if (inputs.empty()) return toast("No macro loaded");
             size_t invalid = 0;
             for (size_t i = 0; i < inputs.size(); ++i) {
@@ -1403,29 +1472,20 @@ class NicoPopup : public Popup {
             }
             toast(fmt::format("{} invalid inputs", invalid));
         });
-        button("Trim end", 0.f, 22.f, 100.f, [this] {
+        button("Trim end", 0.f, -55.f, 100.f, [this] {
             if (mode != Mode::Off || m_editIndex >= inputs.size()) return toast("Select an input first");
             cleared = inputs;
             inputs.erase(inputs.begin() + m_editIndex + 1, inputs.end());
             lastRun.clear(); nextInput = 0;
             toast("Trimmed after selected input");
         });
-        button("Version backup", 105.f, 22.f, 100.f, [] {
+        button("Version backup", 105.f, -55.f, 100.f, [] {
             if (mode != Mode::Off || inputs.empty()) return toast("Stop and load a macro first");
             auto name = freeName(clean(levelName) + "-version");
             if (utils::file::writeString(macroPath(name), serialize(inputs)).isErr()) return toast("Backup failed");
             remember(name); toast("Version saved: " + name);
         });
-        button("60 TPS", -105.f, -8.f, 100.f, [] { if (mode == Mode::Off) tps = 60; });
-        button("120 TPS", 0.f, -8.f, 100.f, [] { if (mode == Mode::Off) tps = 120; });
-        button("240 TPS", 105.f, -8.f, 100.f, [] { if (mode == Mode::Off) tps = 240; });
-        button("360 TPS", -105.f, -38.f, 100.f, [] { if (mode == Mode::Off) tps = 360; });
-        button("Statistics", 0.f, -38.f, 100.f, [] {
-            size_t presses = 0;
-            for (auto const& in : inputs) if (in.down) ++presses;
-            toast(fmt::format("{} inputs | {} presses | {} TPS", inputs.size(), presses, macroTps));
-        });
-        button("Undo trim", 105.f, -38.f, 100.f, [] {
+        button("Undo trim", 0.f, -83.f, 100.f, [] {
             if (mode == Mode::Off && !cleared.empty()) { inputs.swap(cleared); lastRun.clear(); nextInput = 0; }
         });
         m_building = 9;
@@ -1511,6 +1571,10 @@ class NicoPopup : public Popup {
             showTPS = showFPS = showPercent = showCPS = showAttempts = showHits = showClicks = false;
             showHud = animateArt = true; clickPeriod = 20;
             hitboxes = stepper = dualClick = deathFlash = false;
+            tpsBypasser = false;
+            tpsBypassValue = 240;
+            Mod::get()->setSavedValue<bool>("tps-bypasser", false);
+            Mod::get()->setSavedValue<int>("tps-bypass-value", 240);
 
             if (mode == Mode::Off) tps = 240;
 
@@ -1583,6 +1647,7 @@ public:
             if(inputs.empty()) m_editInfo->setString("No inputs loaded");
             else { m_editIndex=std::min(m_editIndex,inputs.size()-1); auto const& in=inputs[m_editIndex]; m_editInfo->setString(fmt::format("Input {}/{} | Frame {} | {}",m_editIndex+1,inputs.size(),in.frame,in.down?"Press":"Release").c_str()); }
         }
+        if (m_tpsInfo) m_tpsInfo->setString(fmt::format("Manual: {} TPS | Macro file: {} TPS", tpsBypassValue, macroTps).c_str());
         if (m_info) {
             auto const& run = bestRun();
             int clicks = static_cast<int>(std::count_if(run.begin(), run.end(), [](Input const& i) { return i.down; }));
