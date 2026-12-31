@@ -1,3 +1,5 @@
+#include <zlib.h>
+#include <cstring>
 #include <cstring>
 #include <cstdint>
 #include <Geode/Geode.hpp>
@@ -567,8 +569,82 @@ static bool parseGdr2(std::string const& data, std::vector<Input>& out, int& rat
     out = std::move(decoded); rate = int(hz); return true;
 }
 
+// CML input layout based on ZCB3 (Unlicense), bot/src/parser.rs.
+static bool parseCml(std::string const& data, std::vector<Input>& out, int& rate) {
+    if (data.size()<5 || (data.compare(0,4,"\xd7\x8a\x3e\x91") && data.compare(0,4,std::string("CML\0",4)))) return false;
+    std::string payload=data;
+    size_t bit=32;
+    bool ok=true;
+    auto read=[&](unsigned n)->uint64_t {
+        uint64_t v=0;
+        if (bit+n>payload.size()*8) {ok=false;return 0;}
+        while(n--) {v=(v<<1)|((static_cast<unsigned char>(payload[bit/8])>>(7-bit%8))&1);++bit;}
+        return v;
+    };
+    auto var=[&]()->uint64_t {
+        uint64_t v=0;
+        for(unsigned shift=0;shift<=63;shift+=7){
+            auto b=read(8);
+            if(!ok || (shift==63 && b>1)){ok=false;return 0;}
+            v|=(b&127)<<shift;
+            if(!(b&128))return v;
+        }
+        ok=false;return 0;
+    };
+    auto version=var();
+    if(!ok || !(version==1||version==2||version==3||version==5||version==6||version==7))return false;
+    if(version>=5){
+        auto size=var();
+        if(!ok||!size||size>64000000||data.size()>16000000)return false;
+        std::string unpacked(static_cast<size_t>(size),'\0');
+        z_stream z{};
+        z.next_in=reinterpret_cast<Bytef*>(payload.data()+bit/8);
+        z.avail_in=static_cast<uInt>(payload.size()-bit/8);
+        z.next_out=reinterpret_cast<Bytef*>(unpacked.data());
+        z.avail_out=static_cast<uInt>(size);
+        if(inflateInit2(&z,31)!=Z_OK)return false;
+        int status=inflate(&z,Z_FINISH);
+        bool valid=status==Z_STREAM_END && z.total_out==size;
+        inflateEnd(&z);
+        if(!valid)return false;
+        payload=std::move(unpacked);bit=0;
+    }
+    auto skipstr=[&](){auto n=var();if(!ok||n>(payload.size()*8-bit)/8){ok=false;return;}bit+=static_cast<size_t>(n)*8;};
+    auto floating=[&](){
+        uint32_t v=0;
+        if(version==7)v=static_cast<uint32_t>(read(32));
+        else for(unsigned i=0;i<4;++i)v|=static_cast<uint32_t>(read(8))<<(8*i);
+        float f;std::memcpy(&f,&v,4);return f;
+    };
+    skipstr();skipstr();floating();floating();floating();auto hz=floating();
+    if(!ok||!std::isfinite(hz)||hz<240||hz>960||std::floor(hz)!=hz)return false;
+    var();var();read(version==7?1:8);var();skipstr();skipstr();var();skipstr();
+    auto count=var();
+    if(!ok||!count||count>200000)return false;
+    std::vector<Input> decoded;decoded.reserve(static_cast<size_t>(count));
+    int64_t frame=0;
+    int64_t scale=version>=5?1000000:1;
+    for(uint64_t i=0;i<count;++i){
+        int64_t delta;
+        if(version==7&&read(1))delta=1000000;
+        else {auto v=var();delta=static_cast<int64_t>(v>>1)^-static_cast<int64_t>(v&1);}
+        if(!ok||delta < -frame||delta>2147483647LL*scale-frame)return false;
+        frame+=delta;
+        auto flags=read(8);
+        if(!ok)return false;
+        int button=int((flags>>2)&15);
+        if(button!=2&&button!=3)button=1;
+        decoded.push_back({int(frame/scale),button,!(flags&2),bool(flags&1)});
+    }
+    // Physics corrections are not represented by Nico's input-only format.
+    var();if(!ok)return false;
+    std::stable_sort(decoded.begin(),decoded.end(),[](auto const& a,auto const& b){return a.frame<b.frame;});
+    out=std::move(decoded);rate=int(hz);return true;
+}
+
 static bool parseGdr(std::string const& data, std::vector<Input>& out, int& rate) {
     if (data.compare(0, 3, "GDR") == 0) return parseGdr2(data, out, rate);
+    if (parseCml(data, out, rate)) return true;
     GdrReader reader{data};
     auto root = reader.read();
     if (!reader.ok || reader.pos != data.size()) return false;
