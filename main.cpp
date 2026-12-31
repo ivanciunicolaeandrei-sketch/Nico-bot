@@ -158,7 +158,8 @@ class $modify(GJBaseGameLayer) {
             count = stepQueued ? 1 : 0;
             stepQueued = false;
         } else {
-            tickClock = std::min(tickClock + dt, .05);
+            // Keep enough accumulated time for low custom TPS values as well as high-TPS catch-up.
+            tickClock = std::min(tickClock + dt, std::max(.05, tick));
             count = static_cast<int>(tickClock / tick);
             tickClock -= count * tick;
         }
