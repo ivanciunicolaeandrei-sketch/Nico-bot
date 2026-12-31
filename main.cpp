@@ -425,10 +425,13 @@ static std::string clean(std::string name) {
 static auto customRoot() {
     return Mod::get()->getConfigDir() / ".." / "nico-bot";
 }
+static bool nativeMacro(std::string const& name) {
+    return name.ends_with(".gdr") || name.ends_with(".gdr2") || name.ends_with(".cml") || name.ends_with(".ast");
+}
 static auto macroPath(std::string const& name) {
     auto dir = customRoot() / "macros";
     (void) utils::file::createDirectoryAll(dir);
-    return dir / (name + ".nico");
+    return dir / (nativeMacro(name) ? name : name + ".nico");
 }
 
 static std::vector<std::string> readNames() {
@@ -443,8 +446,11 @@ static std::vector<std::string> readNames() {
     std::error_code ec;
     auto dir = std::filesystem::path(std::string((customRoot() / "macros").string()));
     for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-        if (it->is_regular_file(ec) && it->path().extension() == ".nico")
-            names.push_back(it->path().stem().string());
+        if (it->is_regular_file(ec)) {
+            auto filename = it->path().filename().string();
+            if (nativeMacro(filename)) names.push_back(filename);
+            else if (it->path().extension() == ".nico") names.push_back(it->path().stem().string());
+        }
     }
     std::sort(names.begin(), names.end());
     return names;
@@ -712,6 +718,7 @@ static void autosave() {
 }
 
 static void save(std::string const& name) {
+    if (nativeMacro(name)) return toast("Original macro is read-only; save a new Nico recording instead");
     auto const& run = bestRun();
     if (run.empty()) return toast("Nothing recorded yet");
     std::string data = serialize(run);
@@ -739,7 +746,7 @@ static void load(std::string const& name) {
     if (text.isErr()) return toast("No macro with that name");
     std::vector<Input> read;
     int fileTps = 240;
-    if (!parse(text.unwrap(), read, fileTps)) return toast("Macro file is damaged");
+    if (!(nativeMacro(name) ? parseGdr(text.unwrap(), read, fileTps) : parse(text.unwrap(), read, fileTps))) return toast("Unsupported or damaged macro");
     if (read.empty()) return toast("That macro is empty. Record it again");
     inputs = read;
     macroTps = fileTps;
@@ -986,7 +993,7 @@ class NicoPopup : public Popup {
     TextInput* m_onlineQuery = nullptr;
     CCLabelBMFont* m_onlineStatus = nullptr;
     std::array<Btn, 4> m_onlineRows{};
-    struct OnlineMacro { std::string title, url; };
+    struct OnlineMacro { std::string title, url, type; };
     std::vector<OnlineMacro> m_onlineResults;
     int m_onlinePage = 1, m_onlinePages = 1;
     std::string m_onlineTerm;
@@ -1019,13 +1026,14 @@ class NicoPopup : public Popup {
             if (data.size() > 16000000 || !parseGdr(data, run, rate) && (run.clear(), !parse(data, run, rate)) || run.empty() || !hasPress(run) || !std::is_sorted(run.begin(), run.end(), [](auto const& a, auto const& b) { return a.frame < b.frame; })) {
                 m_onlineStatus->setString("Unsupported macro format"); return;
             }
+            std::string ext = item.type;
+            for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (!ext.starts_with(".")) ext = "." + ext;
+            if (!nativeMacro(ext)) { m_onlineStatus->setString("Unknown macro extension"); return; }
             auto base = clean(item.title.substr(0, 80));
-            auto name = base;
-            for (int n = 2; std::filesystem::exists(std::filesystem::path(std::string(macroPath(name).string()))); ++n) name = base + "-" + std::to_string(n);
-            std::ostringstream converted;
-            converted << "tps " << rate << "\n";
-            for (auto const& input : run) converted << input.frame << " " << input.button << " " << input.p1 << " " << input.down << "\n";
-            if (utils::file::writeString(macroPath(name), converted.str()).isErr()) { m_onlineStatus->setString("Save failed"); return; }
+            auto name = base + ext;
+            for (int n = 2; std::filesystem::exists(std::filesystem::path(std::string(macroPath(name).string()))); ++n) name = base + "-" + std::to_string(n) + ext;
+            if (utils::file::writeString(macroPath(name), data).isErr()) { m_onlineStatus->setString("Save failed"); return; }
             remember(name);
             if (mode == Mode::Off) load(name);
             m_onlineStatus->setString("Downloaded to Replay vault");
@@ -1058,7 +1066,7 @@ class NicoPopup : public Popup {
                 auto channel = row["channelId"].asString().unwrapOr("");
                 if (channel.empty() || channel.find_first_not_of("0123456789") != std::string::npos) continue;
                 if (normalize(name).find(query) == std::string::npos && normalize(author).find(query) == std::string::npos && level.find(query) == std::string::npos) continue;
-                matches.push_back({fmt::format("{} | {} | {}", name, author, type), "https://gd.584924.xyz/download/" + channel + "/link"});
+                matches.push_back({fmt::format("{} | {} | {}", name, author, type), "https://gd.584924.xyz/download/" + channel + "/link", type});
             }
             m_onlinePages = std::max(1, static_cast<int>((matches.size()+3)/4));
             m_onlinePage = std::clamp(page, 1, m_onlinePages);
