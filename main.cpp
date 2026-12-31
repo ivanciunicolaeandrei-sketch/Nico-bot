@@ -110,6 +110,7 @@ class $modify(GJBaseGameLayer) {
 
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         if (auto pl = PlayLayer::get()) {
+            if (mode == Mode::Replay && !tpsUnsupported) tps = macroTps;
             if (!isHalfTick) ++ticks;
             current = m_gameState.m_currentProgress;
             if (pl->m_level) levelName = pl->m_level->m_levelName;
@@ -148,6 +149,7 @@ class $modify(GJBaseGameLayer) {
     }
 
     void update(float dt) {
+        if (mode == Mode::Replay && !tpsUnsupported) tps = macroTps;
         if (!PlayLayer::get() || (tps == 240 && !stepper) || m_resumeTimer > 0) {
             tickClock = 0.0;
             GJBaseGameLayer::update(dt);
@@ -560,7 +562,7 @@ static bool parseGdr2(std::string const& data, std::vector<Input>& out, int& rat
     }
     double hz;
     std::memcpy(&hz, &bits, sizeof(hz));
-    if (!std::isfinite(hz) || hz < 240 || hz > 960 || std::floor(hz) != hz) return false;
+    if (!std::isfinite(hz) || hz < 1 || hz > 960 || std::floor(hz) != hz) return false;
     var(); var(); auto ldm = var(); auto platform = var();
     if (ldm > 1 || platform > 1) return false;
     str(); var(); var(); str(); skip(var());
@@ -694,7 +696,7 @@ static bool parse(std::string const& text, std::vector<Input>& out, int& rate) {
     rate = 240;
     if ((in >> std::ws).peek() == 't') {
         std::string tag;
-        if (!(in >> tag >> rate) || tag != "tps" || rate < 240 || rate > 960) return false;
+        if (!(in >> tag >> rate) || tag != "tps" || rate < 1 || rate > 960) return false;
     }
     Input i;
     while (in >> i.frame >> i.button >> i.p1 >> i.down) {
@@ -999,6 +1001,9 @@ class NicoPopup : public Popup {
             auto result = response.string();
             if (result.isErr()) { m_onlineStatus->setString("Invalid link"); return; }
             auto url = result.unwrap();
+            auto first = url.find_first_not_of(" \r\n\t");
+            if (first == std::string::npos) { m_onlineStatus->setString("Empty download link"); return; }
+            url = url.substr(first, url.find_last_not_of(" \r\n\t") - first + 1);
             if (!url.starts_with("https://")) { m_onlineStatus->setString("Invalid download URL"); return; }
             fetchOnlineFile(item, url);
         });
@@ -1007,9 +1012,8 @@ class NicoPopup : public Popup {
         m_onlineStatus->setString("Downloading macro...");
         m_downloadTask.spawn(web::WebRequest().get(url), [this, item](web::WebResponse response) {
             if (!response.ok()) { m_onlineStatus->setString("Download failed"); return; }
-            auto body = response.string();
-            if (body.isErr()) { m_onlineStatus->setString("Unreadable download"); return; }
-            auto data = body.unwrap();
+            auto bytes = response.data();
+            std::string data(bytes.begin(), bytes.end());
             std::vector<Input> run;
             int rate = 240;
             if (data.size() > 16000000 || !parseGdr(data, run, rate) && (run.clear(), !parse(data, run, rate)) || run.empty() || !hasPress(run) || !std::is_sorted(run.begin(), run.end(), [](auto const& a, auto const& b) { return a.frame < b.frame; })) {
@@ -1500,7 +1504,7 @@ class NicoPopup : public Popup {
             showHud = animateArt = true; clickPeriod = 20;
             hitboxes = stepper = dualClick = deathFlash = false;
 
-            if (mode != Mode::Record) tps = 240;
+            if (mode == Mode::Off) tps = 240;
 
             toast("Settings reset");
         });
