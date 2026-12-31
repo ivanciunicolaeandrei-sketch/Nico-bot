@@ -190,6 +190,17 @@ class $modify(GJBaseGameLayer) {
                     if (mode == Mode::Replay && macroTps != 240) {
                         mode = Mode::Off;
                         nextInput = 0;
+                        injecting = true;
+                        for (int b = 1; b <= 3; ++b) {
+                            this->handleButton(false, b, true);
+                            this->handleButton(false, b, false);
+                        }
+                        injecting = false;
+                    } else if (mode == Mode::Record && macroTps != 240) {
+                        mode = Mode::Off;
+                        inputs.clear();
+                        lastRun.clear();
+                        macroTps = 240;
                     }
                     stepper = false;
                     tickClock = 0.0;
@@ -1449,7 +1460,7 @@ class NicoPopup : public Popup {
             tickClock = 0.0;
             toast(fmt::format("TPS value saved: {}", value));
         });
-        m_tpsToggle = button("TPS bypasser: OFF", -50.f, -8.f, 190.f, [] {
+        m_tpsToggle = button("TPS bypasser: OFF", -55.f, -8.f, 170.f, [] {
             if (mode != Mode::Off) return toast("Stop recording or replay before toggling TPS");
             if (!tpsBypasser && tpsUnsupported && tpsBypassValue != 240) return toast("TPS bypass is not supported on this device");
             tpsBypasser = !tpsBypasser;
@@ -1457,7 +1468,7 @@ class NicoPopup : public Popup {
             tickClock = 0.0;
             toast(tpsBypasser ? "TPS bypasser enabled" : "TPS bypasser disabled");
         });
-        button("Statistics", 85.f, -8.f, 100.f, [] {
+        button("Statistics", 95.f, -8.f, 90.f, [] {
             size_t presses = 0;
             for (auto const& in : inputs) if (in.down) ++presses;
             toast(fmt::format("{} inputs | {} presses | macro {} TPS", inputs.size(), presses, macroTps));
